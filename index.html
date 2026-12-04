@@ -140,8 +140,7 @@ function ensureSamples(ms){
   pairs=[];
   for(const [id,a] of sampleStart.positions){
     const b=sampleEnd.positions.get(id);if(!b)continue;
-    // Keep a small margin below the horizon for smooth entry/exit at 180° FOV.
-    if(Math.max(a.u,b.u)<-0.02)continue;
+    // Keep samples outside the horizon too: partially visible markers need them.
     const de=b.e-a.e,dn=b.n-a.n,du=b.u-a.u;
     const moving=(de*de+dn*dn+du*du)>MOTION_EPSILON;
     pairs.push({a,b,moving});
@@ -151,10 +150,21 @@ function interpolate(p,t){
   const {a,b}=p,e=a.e+(b.e-a.e)*t,n=a.n+(b.n-a.n)*t,u=a.u+(b.u-a.u)*t;
   return {...a.rec,az:(Math.atan2(e,n)*DEG+360)%360,el:Math.atan2(u,Math.hypot(e,n))*DEG,range:a.range+(b.range-a.range)*t,moving:p.moving};
 }
-function positionsAt(ms){
+// The draw pass accepts positions just outside the FOV; metrics still use the exact FOV.
+const RADAR_DRAW_MARGIN_PX = 32; // Include the marker, selection ring and glow.
+function radarAngularMargin(px,r=Math.min(canvas.clientWidth,canvas.clientHeight)*.425){
+  return r>0 ? px/r*(fov/2) : 0;
+}
+function positionsAt(ms,marginDegrees=0){
   if(!sampleStart||!sampleEnd)return [];
-  const t=Math.max(0,Math.min(1,(ms-sampleStart.ms)/(sampleEnd.ms-sampleStart.ms))),minimum=90-fov/2,result=[];
-  for(const p of pairs){const s=interpolate(p,t);if(s.el>=minimum)result.push(s);}
+  const t=Math.max(0,Math.min(1,(ms-sampleStart.ms)/(sampleEnd.ms-sampleStart.ms))),minimum=Math.max(-90,90-fov/2-marginDegrees),result=[];
+  // A conservative early-out for objects far below the horizon. It cannot
+  // discard a point that becomes visible during normalized interpolation.
+  const minUp=Math.sin(Math.min(0,minimum)*RAD);
+  for(const p of pairs){
+    if(Math.max(p.a.u,p.b.u)<minUp)continue;
+    const s=interpolate(p,t);if(s.el>=minimum)result.push(s);
+  }
   return result;
 }
 function tick(){
@@ -165,7 +175,15 @@ function tick(){
   renderDetail(now);
 }
 function color(s){return /\bISS\b|TIANGONG|CSS \(/i.test(s.name)?'#ffce74':/STARLINK/i.test(s.name)?'#9aaaff':'#69e1ce'}
-function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height)return;const dpr=Math.min(window.devicePixelRatio||1,2);if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);const cx=width/2,cy=height/2,r=Math.min(width,height)*.425;ctx.fillStyle='#0b1520';ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#294353';ctx.lineWidth=1;ctx.font='11px ui-monospace,monospace';ctx.fillStyle='#7794a8';ctx.textAlign='left';for(const fraction of [1,2/3,1/3]){const e=90-fov/2*fraction,rr=r*fraction;ctx.beginPath();ctx.arc(cx,cy,rr,0,Math.PI*2);ctx.stroke();ctx.fillText(Number(e.toFixed(1))+'°',cx+5,cy-rr+13);}for(let a=0;a<360;a+=30){const t=a*RAD;ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+r*Math.sin(t),cy-r*Math.cos(t));ctx.stroke();}ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#a9c0d1';ctx.font='bold 13px system-ui';for(const [a,label] of [[0,'N'],[90,'E'],[180,'S'],[270,'W']])ctx.fillText(label,cx+(r+16)*Math.sin(a*RAD),cy-(r+16)*Math.cos(a*RAD));ctx.font='10px system-ui';ctx.fillText('90°',cx,cy+12);drawn=[];for(const s of positionsAt(Date.now())){const rr=r*(90-s.el)/(fov/2),t=s.az*RAD,x=cx+rr*Math.sin(t),y=cy-rr*Math.cos(t);drawn.push({x,y,s});ctx.save();ctx.globalAlpha=s.moving?1:0.25;ctx.fillStyle=color(s);ctx.beginPath();ctx.arc(x,y,s.id===selected?5:(s.moving?3.2:2.4),0,Math.PI*2);ctx.fill();if(s.moving){ctx.shadowBlur=8;ctx.shadowColor=color(s);ctx.beginPath();ctx.arc(x,y,s.id===selected?5:(s.moving?3.2:2.4),0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;}if(s.id===selected){ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.beginPath();ctx.arc(x,y,9,0,Math.PI*2);ctx.stroke();}ctx.restore();}if(!records.length){ctx.fillStyle='#93a8bb';ctx.fillText(t('waiting'),cx,cy-18)}}
+function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height)return;const dpr=Math.min(window.devicePixelRatio||1,2);if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);const cx=width/2,cy=height/2,r=Math.min(width,height)*.425;ctx.fillStyle='#0b1520';ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#294353';ctx.lineWidth=1;ctx.font='11px ui-monospace,monospace';ctx.fillStyle='#7794a8';ctx.textAlign='left';for(const fraction of [1,2/3,1/3]){const e=90-fov/2*fraction,rr=r*fraction;ctx.beginPath();ctx.arc(cx,cy,rr,0,Math.PI*2);ctx.stroke();ctx.fillText(Number(e.toFixed(1))+'°',cx+5,cy-rr+13);}for(let a=0;a<360;a+=30){const t=a*RAD;ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+r*Math.sin(t),cy-r*Math.cos(t));ctx.stroke();}ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#a9c0d1';ctx.font='bold 13px system-ui';for(const [a,label] of [[0,'N'],[90,'E'],[180,'S'],[270,'W']])ctx.fillText(label,cx+(r+16)*Math.sin(a*RAD),cy-(r+16)*Math.cos(a*RAD));ctx.font='10px system-ui';ctx.fillText('90°',cx,cy+12);drawn=[];
+  // Clip only the satellite markers (including their glow and selection ring).
+  // The center may travel outside the circle while a portion is still visible.
+  ctx.save();ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.clip();
+  for(const s of positionsAt(Date.now(),radarAngularMargin(RADAR_DRAW_MARGIN_PX,r))){const rr=r*(90-s.el)/(fov/2),t=s.az*RAD,x=cx+rr*Math.sin(t),y=cy-rr*Math.cos(t);
+    const markerRadius=s.id===selected?5:(s.moving?3.2:2.4);
+    if(rr<r+(s.id===selected?9.5:markerRadius))drawn.push({x,y,s});ctx.save();ctx.globalAlpha=s.moving?1:0.25;ctx.fillStyle=color(s);ctx.beginPath();ctx.arc(x,y,s.id===selected?5:(s.moving?3.2:2.4),0,Math.PI*2);ctx.fill();if(s.moving){ctx.shadowBlur=8;ctx.shadowColor=color(s);ctx.beginPath();ctx.arc(x,y,s.id===selected?5:(s.moving?3.2:2.4),0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;}if(s.id===selected){ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.beginPath();ctx.arc(x,y,9,0,Math.PI*2);ctx.stroke();}ctx.restore();}
+  ctx.restore(); // End circular clipping before drawing other UI.
+  if(!records.length){ctx.fillStyle='#93a8bb';ctx.fillText(t('waiting'),cx,cy-18)}}
 function select(id){
   selected=id;
   $('detailPanel').hidden=false;
@@ -326,7 +344,7 @@ function updateDetailMetadata(s,nodes){
  if(verified)nodes.sources.append(externalLink(dt('source')+': GSC',verified.source));if(data?.url)nodes.sources.append(externalLink(dt('source')+': Wikidata',data.url));
 }
 function renderDetail(now){
- const box=$('detail');if(!selected)return;const s=above.find(x=>x.id===selected);
+ const box=$('detail');if(!selected)return;const s=above.find(x=>x.id===selected)||positionsAt(now.getTime(),radarAngularMargin(9.5)).find(x=>x.id===selected);
  if(!s){if(detailKey!=='outside:'+language){box.textContent=t('outside');detailNodes=null;detailKey='outside:'+language;}return;}
  const key=s.id+'|'+language;if(detailKey!==key||!detailNodes){detailKey=key;detailNodes=createDetail(s);}
  updateDetailMetadata(s,detailNodes);
@@ -345,6 +363,8 @@ function satelliteAtPointer(clientX,clientY){
   const rect=canvas.getBoundingClientRect();
   const x=clientX-rect.left,y=clientY-rect.top;
   if(x<0||y<0||x>=rect.width||y>=rect.height)return null;
+  const width=canvas.clientWidth,height=canvas.clientHeight,r=Math.min(width,height)*.425;
+  if(Math.hypot(x-width/2,y-height/2)>r)return null;
   let nearest=null,best=SATELLITE_HIT_RADIUS;
   for(const p of drawn){
     const d=Math.hypot(p.x-x,p.y-y);
