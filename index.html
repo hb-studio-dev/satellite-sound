@@ -18,13 +18,27 @@
 .detail-toolbar h2{margin:0}.detail-toolbar button{font:26px/1 system-ui,sans-serif;padding:0;width:40px;height:40px;flex:0 0 40px;display:grid;place-items:center}
 @media(max-width:850px){.layout.detail-open{grid-template-columns:minmax(0,1fr)}.detail-panel{position:fixed;right:0;top:0;bottom:0;z-index:20;width:min(420px,100%);max-height:none;border-radius:12px 0 0 12px;box-shadow:-10px 0 40px #0008;padding:18px;padding-top:max(18px,env(safe-area-inset-top));padding-bottom:max(18px,env(safe-area-inset-bottom))}.detail-toolbar{top:0}canvas{height:clamp(260px,60vh,750px);height:clamp(260px,60dvh,750px)}}
 #radarError{color:#ffc0a5;font-size:12px;margin:0 0 8px}#radarError[hidden]{display:none!important}
+/* Fit the radar to the viewport, leaving only the controls and attribution. */
+main{height:100vh;height:100dvh;min-height:220px;padding:clamp(6px,1vw,12px);display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:6px}
+header{justify-content:flex-end;margin:0;gap:6px;min-width:0}
+.header-tools{gap:8px 14px;justify-content:flex-end;min-width:0}
+.header-tools label{display:flex;align-items:center;gap:6px}
+.header-tools select{padding:4px 8px}
+.layout{min-height:0;align-items:stretch;gap:10px}
+.sky-panel{min-height:0;padding:4px;display:flex;flex-direction:column}
+#radar{flex:1 1 0;min-height:0;height:0;width:100%}
+#radarError{flex:none;margin:4px 8px}
+.detail-panel{max-height:100%;align-self:start}
+footer{margin:0;line-height:1.35;overflow-wrap:anywhere}
+@media(max-width:850px){.detail-panel{max-height:none}}
+@media(max-width:420px){.clock{font-size:12px}.header-tools{gap:4px 8px}footer{font-size:10px}}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/satellite.js/6.0.1/satellite.min.js"></script>
 </head>
 <body><main>
-<header><div><div class="eyebrow">Live orbital tracking / SGP4</div><h1>Satellite Radar</h1><p><span data-i18n="tagline">観測地点から見た人工衛星の推定位置</span></p></div><div class="header-tools"><label><span data-i18n="lang">言語</span><select id="language" aria-label="Language"><option value="auto">自動</option><option value="ja">日本語</option><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="ko">한국어</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="es">Español</option><option value="pt">Português</option><option value="it">Italiano</option><option value="ru">Русский</option></select></label><div id="clock" class="clock">--:--:-- UTC</div></div></header>
+<header><div class="header-tools"><label><span data-i18n="lang">言語</span><select id="language" aria-label="Language"><option value="auto">自動</option><option value="ja">日本語</option><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="ko">한국어</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="es">Español</option><option value="pt">Português</option><option value="it">Italiano</option><option value="ru">Русский</option></select></label><div id="clock" class="clock">--:--:-- UTC</div></div></header>
 <div class="layout" id="layout">
-<section class="panel sky-panel"><h2><span data-i18n="sky">上空の衛星</span></h2><p id="radarError" role="alert" hidden></p><canvas id="radar" tabindex="0" data-i18n-aria="radar" aria-label="北を上とした天頂レーダー。中心は天頂、外周は視野角の境界。"></canvas></section>
+<section class="panel sky-panel"><p id="radarError" role="alert" hidden></p><canvas id="radar" tabindex="0" data-i18n-aria="radar" aria-label="北を上とした天頂レーダー。中心は天頂、外周は視野角の境界。"></canvas></section>
 <aside class="panel detail-panel" id="detailPanel" aria-labelledby="detailHeading" hidden>
 <div class="detail-toolbar"><h2 id="detailHeading"><span data-i18n="detailHeading">衛星の詳細</span></h2><button id="closeDetail" type="button" data-i18n-aria="closeDetail" aria-label="閉じる">×</button></div>
 <div class="detail" id="detail"></div>
@@ -165,7 +179,12 @@ function interpolate(p,t){
 }
 // The draw pass accepts positions just outside the FOV; metrics still use the exact FOV.
 const RADAR_DRAW_MARGIN_PX = 32; // Include the marker, selection ring and glow.
-function radarAngularMargin(px,r=Math.min(canvas.clientWidth,canvas.clientHeight)*.425){
+// Keep the compass letters inside the canvas while maximizing the circle.
+const RADAR_EDGE_PADDING = 27; // CSS pixels
+function radarRadius(width=canvas.clientWidth,height=canvas.clientHeight){
+  return Math.max(0,Math.min(width,height)/2-RADAR_EDGE_PADDING);
+}
+function radarAngularMargin(px,r=radarRadius()){
   return r>0 ? px/r*(fov/2) : 0;
 }
 function positionsAt(ms,marginDegrees=0){
@@ -237,7 +256,7 @@ function drawRadarLabels(width,height,cx,cy,r){
   }
   ctx.restore();radarLabelChoices=nextChoices;
 }
-function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height)return;const dpr=Math.min(window.devicePixelRatio||1,2);if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);const cx=width/2,cy=height/2,r=Math.min(width,height)*.425;ctx.fillStyle='#0b1520';ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#294353';ctx.lineWidth=1;ctx.font='11px ui-monospace,monospace';ctx.fillStyle='#7794a8';ctx.textAlign='left';for(const fraction of [1,2/3,1/3]){const e=90-fov/2*fraction,rr=r*fraction;ctx.beginPath();ctx.arc(cx,cy,rr,0,Math.PI*2);ctx.stroke();ctx.fillText(Number(e.toFixed(1))+'°',cx+5,cy-rr+13);}for(let a=0;a<360;a+=30){const t=a*RAD;ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+r*Math.sin(t),cy-r*Math.cos(t));ctx.stroke();}ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#a9c0d1';ctx.font='bold 13px system-ui';for(const [a,label] of [[0,'N'],[90,'E'],[180,'S'],[270,'W']])ctx.fillText(label,cx+(r+16)*Math.sin(a*RAD),cy-(r+16)*Math.cos(a*RAD));ctx.font='10px system-ui';ctx.fillText('90°',cx,cy+12);drawn=[];
+function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height||!radarRadius(width,height))return;const dpr=Math.min(window.devicePixelRatio||1,2);if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);const cx=width/2,cy=height/2,r=radarRadius(width,height);ctx.fillStyle='#0b1520';ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#294353';ctx.lineWidth=1;ctx.font='11px ui-monospace,monospace';ctx.fillStyle='#7794a8';ctx.textAlign='left';for(const fraction of [1,2/3,1/3]){const e=90-fov/2*fraction,rr=r*fraction;ctx.beginPath();ctx.arc(cx,cy,rr,0,Math.PI*2);ctx.stroke();ctx.fillText(Number(e.toFixed(1))+'°',cx+5,cy-rr+13);}for(let a=0;a<360;a+=30){const t=a*RAD;ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+r*Math.sin(t),cy-r*Math.cos(t));ctx.stroke();}ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#a9c0d1';ctx.font='bold 13px system-ui';for(const [a,label] of [[0,'N'],[90,'E'],[180,'S'],[270,'W']])ctx.fillText(label,cx+(r+16)*Math.sin(a*RAD),cy-(r+16)*Math.cos(a*RAD));ctx.font='10px system-ui';ctx.fillText('90°',cx,cy+12);drawn=[];
   // Clip only the satellite markers (including their glow and selection ring).
   // The center may travel outside the circle while a portion is still visible.
   ctx.save();ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.clip();
@@ -430,7 +449,7 @@ function satelliteAtPointer(clientX,clientY){
   for(const label of radarLabels){
     if(x>=label.left&&x<=label.right&&y>=label.top&&y<=label.bottom)return label;
   }
-  const width=canvas.clientWidth,height=canvas.clientHeight,r=Math.min(width,height)*.425;
+  const width=canvas.clientWidth,height=canvas.clientHeight,r=radarRadius(width,height);
   if(Math.hypot(x-width/2,y-height/2)>r)return null;
   let nearest=null,best=SATELLITE_HIT_RADIUS;
   for(const p of drawn){
