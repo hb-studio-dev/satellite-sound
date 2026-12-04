@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Satellite Radar</title>
+<style>
+:root{color-scheme:dark;--bg:#090f18;--panel:#101a26;--line:#263747;--muted:#93a8bb;--ink:#e4eef7;--accent:#69e1ce}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui,sans-serif}main{max-width:1350px;margin:auto;padding:clamp(14px,3vw,36px)}header{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:24px}.eyebrow{font-size:11px;letter-spacing:.24em;color:var(--accent);text-transform:uppercase}h1{font-size:clamp(24px,4vw,38px);line-height:1.15;margin:6px 0;letter-spacing:-.04em}p{margin:0;color:var(--muted)}.clock{font:14px ui-monospace,monospace;color:var(--accent)}.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:0 0 14px}label{display:grid;gap:4px;color:var(--muted);font-size:12px}input,button,.file{border:1px solid var(--line);background:#152231;color:var(--ink);border-radius:7px;padding:9px 12px;font:inherit}input[type=number]{width:125px}button,.file{cursor:pointer}button:hover,.file:hover{border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}button.primary{background:#173d3b;color:#9ef8e8;border-color:#307368}.file{display:block;font-size:14px}.file input{display:none}.status{padding:11px 14px;border:1px solid var(--line);border-radius:8px;color:var(--muted);margin-bottom:16px;overflow-wrap:anywhere}.status.error{color:#ffc0a5;border-color:#724c3e}.layout{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px}.panel{min-width:0;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:18px}.panel h2{font-size:15px;margin:0 0 10px;letter-spacing:.04em}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}.metric{border:1px solid var(--line);padding:9px;border-radius:7px;min-width:0}.metric small{display:block;color:var(--muted);font-size:10px}.metric strong{font:22px ui-monospace,monospace;color:var(--accent)}canvas{width:100%;aspect-ratio:1;display:block;touch-action:manipulation}.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);justify-content:center}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;background:#69e1ce}.dot.star{background:#9aaaff}.dot.iss{background:#ffce74}.dot.dim{opacity:.25}.tablewrap{max-height:470px;overflow:auto}table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:right;padding:9px 7px;border-bottom:1px solid var(--line);white-space:nowrap}th:first-child,td:first-child{text-align:left;white-space:normal;overflow-wrap:anywhere}th{position:sticky;top:0;background:var(--panel);color:var(--muted);font-weight:500}tbody tr{cursor:pointer}tbody tr:hover,tbody tr.selected{background:#1b353e}.detail{margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:8px;min-height:92px;overflow-wrap:anywhere}.detail b{color:var(--accent)}.search{width:100%;margin-bottom:9px}footer{margin-top:16px;color:var(--muted);font-size:11px}a{color:var(--accent)}@media(max-width:850px){.layout{grid-template-columns:1fr}.tablewrap{max-height:380px}}@media(max-width:420px){.panel{padding:10px}.metric strong{font-size:18px}input[type=number]{width:95px}}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/satellite.js/6.0.1/satellite.min.js"></script>
+</head>
+<body><main>
+<header><div><div class="eyebrow">Live orbital tracking / SGP4</div><h1>Satellite Radar</h1><p>観測地点から見た人工衛星の推定位置</p></div><div id="clock" class="clock">--:--:-- UTC</div></header>
+<div class="controls">
+<label>緯度 (°)<input id="lat" type="number" min="-90" max="90" step="any" value="35.6812"></label>
+<label>経度 (°)<input id="lon" type="number" min="-180" max="180" step="any" value="139.7671"></label>
+<label>標高 (m)<input id="alt" type="number" step="any" value="0"></label>
+<label>視野角（全角・°）<input id="fov" type="number" min="10" max="180" step="1" value="90"></label>
+<button id="apply">座標を適用</button><button id="geo" class="primary">現在地を取得</button>
+<button id="load">軌道データ取得</button><label class="file">CSVを読み込む<input id="file" type="file" accept=".csv,text/csv"></label>
+</div>
+<div id="status" class="status" role="status">初期地点：東京駅付近。現在地を取得するか座標を指定してください。</div>
+<div class="layout">
+<section class="panel"><h2>SKY PLOT / 上空の衛星</h2><div class="metrics"><div class="metric"><small>追跡中</small><strong id="total">—</strong></div><div class="metric"><small>視野内の衛星</small><strong id="visible">—</strong></div><div class="metric"><small>最高仰角</small><strong id="highest">—</strong></div></div><canvas id="radar" aria-label="北を上とした天頂レーダー。中心は天頂、外周は指定した視野角の境界。"></canvas><div class="legend"><span><i class="dot"></i>一般衛星</span><span><i class="dot star"></i>Starlink</span><span><i class="dot iss"></i>宇宙ステーション</span><span><i class="dot dim"></i>差分なし（暗く表示）</span></div></section>
+<section class="panel"><h2>IN FIELD OF VIEW / 衛星一覧</h2><input class="search" id="search" placeholder="衛星名・NORAD IDで検索" aria-label="衛星を検索"><div class="tablewrap"><table><thead><tr><th>衛星名</th><th>方位</th><th>仰角</th><th>距離 km</th></tr></thead><tbody id="rows"></tbody></table></div><div class="detail" id="detail">レーダー上の点、または一覧の衛星を選択してください。</div></section>
+</div><footer>軌道データ: <a href="https://celestrak.org/NORAD/elements/gp.php?GROUP=active&amp;FORMAT=csv" target="_blank" rel="noopener">CelesTrak / Active Satellites (CSV)</a> · 軌道計算: <a href="https://github.com/shashwatak/satellite-js" target="_blank" rel="noopener">satellite.js 6.0.1</a> · 1秒ごとの軌道計算をフレームごとに補間。視野角は天頂を中心とした全角です。視野内でも肉眼で見えるとは限りません。観測地点の座標は軌道データの取得先には送信しません。</footer>
+</main><script>
+'use strict';
+const $=id=>document.getElementById(id);
+const URL_CSV='https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=csv';
+const TWO_HOURS=7200000, KEY='satellite-radar-active-v1', ATTEMPT=KEY+'-attempt';
+const DEG=180/Math.PI, RAD=Math.PI/180;
+let records=[], above=[], selected=null, observer={latitude:35.6812*RAD,longitude:139.7671*RAD,height:0}, pointLabel='東京駅付近（初期値）', sourceLabel='', fetchedAt=0, loading=false, stopped=false, lastError='', cache=null, lastAttempt=0, drawn=[];
+const canvas=$('radar'),ctx=canvas.getContext('2d');
+const SAMPLE_MS=1000;
+const MOTION_EPSILON = 1e-8;
+let fov=90, sampleStart=null, sampleEnd=null, pairs=[];
+function invalidateSamples(){sampleStart=null;sampleEnd=null;pairs=[];}
+function updateFov(){const input=$('fov');if(!input.checkValidity()||!input.value.trim())return;fov=Number(input.value);tick();}
+$('fov').addEventListener('input',updateFov);
+$('fov').addEventListener('change',()=>{if(!$('fov').checkValidity()||!$('fov').value.trim())$('fov').value=fov;});
+function status(message,error=false){$('status').textContent=message;$('status').classList.toggle('error',error)}
+function summary(){return `${pointLabel} | 緯度 ${(observer.latitude*DEG).toFixed(5)}° / 経度 ${(observer.longitude*DEG).toFixed(5)}° | ${records.length?sourceLabel+'：'+records.length.toLocaleString()+'件':'軌道データ未取得'}${fetchedAt?'（'+new Date(fetchedAt).toLocaleString('ja-JP')+' 読込）':''}`}
+function showStatus(){status(summary()+(lastError?' | '+lastError:''),Boolean(lastError))}
+function applyLocation(label){const fields=['lat','lon','alt'].map(k=>$(k));if(fields.some(e=>e.value.trim()===''||!e.checkValidity())){status('緯度・経度・標高を正しく入力してください。',true);return;}const [lat,lon,alt]=fields.map(e=>Number(e.value));if(![lat,lon,alt].every(Number.isFinite)||Math.abs(lat)>90||Math.abs(lon)>180){status('座標が範囲外です。',true);return;}observer={latitude:lat*RAD,longitude:lon*RAD,height:alt/1000};pointLabel=label;invalidateSamples();showStatus();tick()}
+$('apply').onclick=()=>applyLocation('手動指定');
+$('geo').onclick=()=>{if(!navigator.geolocation){status('位置情報を利用できません。座標を手動入力してください。',true);return;} $('geo').disabled=true; navigator.geolocation.getCurrentPosition(p=>{$('geo').disabled=false;$('lat').value=p.coords.latitude;$('lon').value=p.coords.longitude;$('alt').value=p.coords.altitude??0;applyLocation('現在地');},e=>{$('geo').disabled=false;status('現在地を取得できませんでした。HTTPS / localhost とブラウザの権限を確認するか、手動入力してください。',true);},{enableHighAccuracy:false,timeout:15000,maximumAge:60000});};
+// Quoted fields, embedded commas, CRLF and BOM are supported.
+function parseCSV(text){let rows=[],row=[],field='',quoted=false; text=text.replace(/^\uFEFF/,'');for(let i=0;i<text.length;i++){const c=text[i];if(quoted){if(c==='"'&&text[i+1]==='"'){field+='"';i++;}else if(c==='"'){quoted=false;}else field+=c;}else if(c==='"'&&field===''){quoted=true;}else if(c===','){row.push(field);field='';}else if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(field);if(row.some(Boolean))rows.push(row);row=[];field='';}else field+=c;}if(quoted)throw Error('CSVの引用符が閉じていません');if(field||row.length){row.push(field);rows.push(row);}const header=rows.shift()?.map(x=>x.trim())||[];const required=['OBJECT_NAME','EPOCH','NORAD_CAT_ID','MEAN_MOTION','ECCENTRICITY','INCLINATION','RA_OF_ASC_NODE','ARG_OF_PERICENTER','MEAN_ANOMALY','BSTAR','MEAN_MOTION_DOT','MEAN_MOTION_DDOT'];if(!required.every(x=>header.includes(x)))throw Error('CelesTrak GP CSV形式ではありません');return rows.filter(r=>r.length===header.length).map(r=>Object.fromEntries(header.map((k,i)=>[k,r[i]])));}
+function setData(csv,label,time){const next=[];for(const row of parseCSV(csv)){try{const omm={...row};for(const k of ['MEAN_MOTION','ECCENTRICITY','INCLINATION','RA_OF_ASC_NODE','ARG_OF_PERICENTER','MEAN_ANOMALY','EPHEMERIS_TYPE','NORAD_CAT_ID','ELEMENT_SET_NO','REV_AT_EPOCH','BSTAR','MEAN_MOTION_DOT','MEAN_MOTION_DDOT']){if(k in omm)omm[k]=Number(omm[k]);}if(!Number.isFinite(omm.NORAD_CAT_ID)||omm.NORAD_CAT_ID<=0||!Number.isFinite(omm.MEAN_MOTION)||omm.MEAN_MOTION<=0)continue;const satrec=satellite.json2satrec(omm);if(!satrec||satrec.error)continue;next.push({id:String(omm.NORAD_CAT_ID),name:omm.OBJECT_NAME,satrec,epoch:omm.EPOCH});}catch(e){/* skip invalid elements */}}if(!next.length)throw Error('有効な軌道データがありません');records=next;invalidateSamples();sourceLabel=label;fetchedAt=time;lastError='';showStatus();tick()}
+function db(){return new Promise((resolve,reject)=>{const request=indexedDB.open(KEY,1);request.onupgradeneeded=()=>request.result.createObjectStore('cache');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});}
+async function store(mode,key,value){const d=await db();return new Promise((resolve,reject)=>{const tx=d.transaction('cache',mode);const s=tx.objectStore('cache');const r=mode==='readonly'?s.get(key):s.put(value,key);tx.oncomplete=()=>{d.close();resolve(r.result)};tx.onerror=()=>{d.close();reject(tx.error)};tx.onabort=()=>{d.close();reject(tx.error)}})}
+function getAttempt(){try{return Number(localStorage.getItem(ATTEMPT)||0)}catch{return 0}}
+function saveAttempt(value){lastAttempt=value;try{localStorage.setItem(ATTEMPT,String(value))}catch{}}
+async function loadData(){if(loading||stopped)return;if(!window.satellite?.json2satrec){lastError='satellite.js を読み込めません。ネット接続を確認してください。';showStatus();return;}if(cache&&Date.now()-cache.time<TWO_HOURS){if(!records.length)setData(cache.csv,'CelesTrak キャッシュ',cache.time);showStatus();return;}if(Date.now()-lastAttempt<TWO_HOURS){lastError='前回取得から2時間未満です。再取得を制限しています。CSVの手動読込は可能です。';showStatus();return;}loading=true;$('load').disabled=true;status('CelesTrakから軌道データを取得しています…');saveAttempt(Date.now());try{const response=await fetch(URL_CSV,{redirect:'error',signal:AbortSignal.timeout(30000)});if(response.status!==200)throw Error(`HTTP ${response.status}`);const csv=await response.text();const time=Date.now();setData(csv,'CelesTrak',time);cache={csv,time};try{await store('readwrite','active',cache)}catch{lastError='ブラウザにキャッシュを保存できませんでした。';showStatus();}}catch(e){stopped=true;lastError='取得失敗：'+e.message+'。自動再試行を停止しました。原因を確認するか、下部のCSVリンクから保存したファイルを読み込んでください。';showStatus();}finally{loading=false;$('load').disabled=stopped;}}
+$('load').onclick=loadData;
+$('file').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{if(!window.satellite?.json2satrec)throw Error('satellite.js 未読込');setData(await file.text(),'手動CSV（'+file.name+'）',Date.now());}catch(err){lastError=err.message;showStatus()}finally{e.target.value=''}};
+// Sample positions at absolute one-second boundaries. The second sample is
+// predicted from the orbital elements, not fetched from an API.
+function sampleAt(ms){
+  const now=new Date(ms),gmst=satellite.gstime(now),positions=new Map();
+  for(const rec of records){try{
+    const p=satellite.propagate(rec.satrec,now);
+    if(!p?.position||typeof p.position!=='object')continue;
+    const look=satellite.ecfToLookAngles(observer,satellite.eciToEcf(p.position,gmst));
+    if(![look.elevation,look.azimuth,look.rangeSat].every(Number.isFinite))continue;
+    // Local east/north/up unit vector: avoids azimuth wrap and zenith singularity.
+    const h=Math.cos(look.elevation);
+    positions.set(rec.id,{rec,e:h*Math.sin(look.azimuth),n:h*Math.cos(look.azimuth),u:Math.sin(look.elevation),range:look.rangeSat});
+  }catch{}}
+  return {ms,positions};
+}
+function ensureSamples(ms){
+  const start=Math.floor(ms/SAMPLE_MS)*SAMPLE_MS;
+  if(sampleStart?.ms===start&&sampleEnd?.ms===start+SAMPLE_MS)return;
+  sampleStart=sampleEnd?.ms===start?sampleEnd:sampleAt(start);
+  sampleEnd=sampleAt(start+SAMPLE_MS);
+  pairs=[];
+  for(const [id,a] of sampleStart.positions){
+    const b=sampleEnd.positions.get(id);if(!b)continue;
+    // Keep a small margin below the horizon for smooth entry/exit at 180° FOV.
+    if(Math.max(a.u,b.u)<-0.02)continue;
+    const de=b.e-a.e,dn=b.n-a.n,du=b.u-a.u;
+    const moving=(de*de+dn*dn+du*du)>MOTION_EPSILON;
+    pairs.push({a,b,moving});
+  }
+}
+function interpolate(p,t){
+  const {a,b}=p,e=a.e+(b.e-a.e)*t,n=a.n+(b.n-a.n)*t,u=a.u+(b.u-a.u)*t;
+  return {...a.rec,az:(Math.atan2(e,n)*DEG+360)%360,el:Math.atan2(u,Math.hypot(e,n))*DEG,range:a.range+(b.range-a.range)*t,moving:p.moving};
+}
+function positionsAt(ms){
+  if(!sampleStart||!sampleEnd)return [];
+  const t=Math.max(0,Math.min(1,(ms-sampleStart.ms)/(sampleEnd.ms-sampleStart.ms))),minimum=90-fov/2,result=[];
+  for(const p of pairs){const s=interpolate(p,t);if(s.el>=minimum)result.push(s);}
+  return result;
+}
+function tick(){
+  const now=new Date();$('clock').textContent=now.toISOString().slice(0,10)+' '+now.toISOString().slice(11,19)+' UTC';
+  if(window.satellite&&records.length)ensureSamples(now.getTime());
+  above=positionsAt(now.getTime()).sort((a,b)=>b.el-a.el);
+  $('total').textContent=records.length.toLocaleString();$('visible').textContent=above.length.toLocaleString();$('highest').textContent=above.length?above[0].el.toFixed(1)+'°':'—';
+  renderTable();renderDetail(now);
+}
+function filtered(list=above){const q=$('search').value.trim().toUpperCase();return q?list.filter(x=>x.name.toUpperCase().includes(q)||x.id.includes(q)):list;}
+function color(s){return /\bISS\b|TIANGONG|CSS \(/i.test(s.name)?'#ffce74':/STARLINK/i.test(s.name)?'#9aaaff':'#69e1ce'}
+function draw(){const size=canvas.clientWidth;if(!size)return;const dpr=Math.min(window.devicePixelRatio||1,2);if(canvas.width!==Math.round(size*dpr)||canvas.height!==Math.round(size*dpr)){canvas.width=Math.round(size*dpr);canvas.height=Math.round(size*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,size,size);const c=size/2,r=size*.425;ctx.fillStyle='#0b1520';ctx.beginPath();ctx.arc(c,c,r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#294353';ctx.lineWidth=1;ctx.font='11px ui-monospace,monospace';ctx.fillStyle='#7794a8';ctx.textAlign='left';for(const fraction of [1,2/3,1/3]){const e=90-fov/2*fraction,rr=r*fraction;ctx.beginPath();ctx.arc(c,c,rr,0,Math.PI*2);ctx.stroke();ctx.fillText(Number(e.toFixed(1))+'°',c+5,c-rr+13);}for(let a=0;a<360;a+=30){const t=a*RAD;ctx.beginPath();ctx.moveTo(c,c);ctx.lineTo(c+r*Math.sin(t),c-r*Math.cos(t));ctx.stroke();}ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#a9c0d1';ctx.font='bold 13px system-ui';for(const [a,label] of [[0,'N'],[90,'E'],[180,'S'],[270,'W']])ctx.fillText(label,c+(r+16)*Math.sin(a*RAD),c-(r+16)*Math.cos(a*RAD));ctx.font='10px system-ui';ctx.fillText('90°',c,c+12);drawn=[];for(const s of filtered(positionsAt(Date.now()))){const rr=r*(90-s.el)/(fov/2),t=s.az*RAD,x=c+rr*Math.sin(t),y=c-rr*Math.cos(t);drawn.push({x,y,s});ctx.save();ctx.globalAlpha=s.moving?1:0.25;ctx.fillStyle=color(s);ctx.beginPath();ctx.arc(x,y,s.id===selected?5:(s.moving?3.2:2.4),0,Math.PI*2);ctx.fill();if(s.moving){ctx.shadowBlur=8;ctx.shadowColor=color(s);ctx.beginPath();ctx.arc(x,y,s.id===selected?5:(s.moving?3.2:2.4),0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;}if(s.id===selected){ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.beginPath();ctx.arc(x,y,9,0,Math.PI*2);ctx.stroke();}ctx.restore();}if(!records.length){ctx.fillStyle='#93a8bb';ctx.fillText('軌道データ待機中',c,c-18)}}
+function renderTable(){const list=filtered(),frag=document.createDocumentFragment();for(const s of list){const tr=document.createElement('tr');tr.tabIndex=0;tr.classList.toggle('selected',s.id===selected);tr.style.opacity=s.moving?1:0.42;const values=[s.name,s.az.toFixed(1)+'°',s.el.toFixed(1)+'°',Math.round(s.range).toLocaleString()];values.forEach((v,i)=>{const td=document.createElement('td');td.textContent=v;if(i===0)td.style.color=color(s);tr.append(td)});tr.onclick=()=>select(s.id);tr.onkeydown=e=>{if(e.key==='Enter')select(s.id)};frag.append(tr)}if(!list.length){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=4;td.textContent=records.length?'該当する衛星はありません':'軌道データ待機中';tr.append(td);frag.append(tr)}$('rows').replaceChildren(frag);}
+function select(id){selected=id;draw();renderTable();renderDetail(new Date())}
+function renderDetail(now){const box=$('detail');if(!selected)return;const s=above.find(x=>x.id===selected);if(!s){box.textContent='選択した衛星は現在、設定した視野の外にあります。';return;}const pos=satellite.propagate(s.satrec,now);if(!pos?.position||typeof pos.position!=='object')return;const geo=satellite.eciToGeodetic(pos.position,satellite.gstime(now));const title=document.createElement('b');title.textContent=s.name+' / NORAD '+s.id;const details=document.createElement('div');details.textContent=`高度 ${geo.height.toFixed(1)} km · 距離 ${s.range.toFixed(1)} km · 方位 ${s.az.toFixed(1)}° · 仰角 ${s.el.toFixed(1)}°`;const motion=document.createElement('div');motion.textContent='見かけの移動判定：'+(s.moving?'動いている（明るく表示）':'差分なし（暗く表示）');const coords=document.createElement('div');coords.textContent=`衛星直下点：緯度 ${(geo.latitude*DEG).toFixed(3)}° / 経度 ${(geo.longitude*DEG).toFixed(3)}°`;const epoch=document.createElement('div');epoch.textContent='軌道要素の基準時刻 (UTC)：'+s.epoch;box.replaceChildren(title,details,motion,coords,epoch)}
+canvas.addEventListener('click',e=>{const rect=canvas.getBoundingClientRect();let nearest=null,best=13;for(const p of drawn){const d=Math.hypot(p.x-(e.clientX-rect.left),p.y-(e.clientY-rect.top));if(d<best){best=d;nearest=p}}if(nearest)select(nearest.s.id)});
+$('search').oninput=()=>{renderTable();draw()};new ResizeObserver(draw).observe(canvas);
+// Render on every display frame. Refresh the prediction pair whenever the
+// wall clock crosses a sample boundary, including after a background tab resumes.
+function animate(){
+  const ms=Date.now();
+  if(window.satellite&&records.length&&sampleStart?.ms!==Math.floor(ms/SAMPLE_MS)*SAMPLE_MS)tick();
+  draw();requestAnimationFrame(animate);
+}
+async function init(){tick();requestAnimationFrame(animate);setInterval(()=>{if(!records.length)tick();},1000);if(!window.satellite?.json2satrec){lastError='軌道計算ライブラリを読み込めません。ネット接続を確認してください。';showStatus();return;}lastAttempt=getAttempt();try{cache=await store('readonly','active');if(cache){lastAttempt=Math.max(lastAttempt,cache.time);setData(cache.csv,'CelesTrak キャッシュ',cache.time)}}catch{}if(!cache||Date.now()-cache.time>=TWO_HOURS)await loadData();setInterval(()=>{if(!document.hidden&&!stopped&&(!cache||Date.now()-cache.time>=TWO_HOURS)&&Date.now()-lastAttempt>=TWO_HOURS)loadData()},60000);}
+init();
+</script></body></html>
