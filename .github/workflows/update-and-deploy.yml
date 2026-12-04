@@ -1,0 +1,84 @@
+name: Satellite Sound - Update and Deploy
+on:
+  push:
+    branches: [main]
+    paths:
+      - index.html
+      - satellites.csv
+      - update_satellites.py
+      - .github/workflows/update-and-deploy.yml
+  schedule:
+    - cron: '17 */4 * * *'
+  workflow_dispatch:
+    inputs:
+      resume:
+        description: 'Resume fetching after investigating a previous error'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: satellite-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.CELESTRAK_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - name: Configure git
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      - name: Update shared orbital data
+        if: vars.CELESTRAK_ENABLED == 'true' && github.event_name != 'push'
+        env:
+          PERSIST_UPDATE_STATE: '1'
+          RESUME: ${{ inputs.resume }}
+        run: |
+          set +e
+          if [ "$RESUME" = 'true' ]; then
+            python3 update_satellites.py --resume
+          else
+            python3 update_satellites.py
+          fi
+          result=$?
+          set -e
+          git add -- .satellite-update.json
+          if [ -f satellites.csv ]; then git add -- satellites.csv; fi
+          if ! git diff --cached --quiet; then
+            git commit -m 'Update shared orbital data and state'
+            git push origin HEAD:main
+          fi
+          exit "$result"
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Prepare site
+        run: |
+          mkdir -p _site
+          cp index.html _site/
+          if [ -f satellites.csv ]; then
+            cp satellites.csv _site/
+          else
+            echo '::warning::No orbital CSV yet. Enable approved data access and run the workflow.'
+          fi
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

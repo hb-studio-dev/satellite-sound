@@ -17,20 +17,20 @@
 <label>標高 (m)<input id="alt" type="number" step="any" value="0"></label>
 <label>視野角（全角・°）<input id="fov" type="number" min="10" max="180" step="1" value="90"></label>
 <button id="apply">座標を適用</button><button id="geo" class="primary">現在地を取得</button>
-<button id="load">軌道データ取得</button><label class="file">CSVを読み込む<input id="file" type="file" accept=".csv,text/csv"></label>
+<button id="load">共有データ再読込</button><label class="file">CSVを読み込む<input id="file" type="file" accept=".csv,text/csv"></label>
 </div>
 <div id="status" class="status" role="status">初期地点：東京駅付近。現在地を取得するか座標を指定してください。</div>
 <div class="layout">
 <section class="panel"><h2>SKY PLOT / 上空の衛星</h2><div class="metrics"><div class="metric"><small>追跡中</small><strong id="total">—</strong></div><div class="metric"><small>視野内の衛星</small><strong id="visible">—</strong></div><div class="metric"><small>最高仰角</small><strong id="highest">—</strong></div></div><canvas id="radar" aria-label="北を上とした天頂レーダー。中心は天頂、外周は指定した視野角の境界。"></canvas><div class="legend"><span><i class="dot"></i>一般衛星</span><span><i class="dot star"></i>Starlink</span><span><i class="dot iss"></i>宇宙ステーション</span><span><i class="dot dim"></i>差分なし（暗く表示）</span></div></section>
 <section class="panel"><h2>IN FIELD OF VIEW / 衛星一覧</h2><input class="search" id="search" placeholder="衛星名・NORAD IDで検索" aria-label="衛星を検索"><div class="tablewrap"><table><thead><tr><th>衛星名</th><th>方位</th><th>仰角</th><th>距離 km</th></tr></thead><tbody id="rows"></tbody></table></div><div class="detail" id="detail">レーダー上の点、または一覧の衛星を選択してください。</div></section>
-</div><footer>軌道データ: <a href="https://celestrak.org/NORAD/elements/gp.php?GROUP=active&amp;FORMAT=csv" target="_blank" rel="noopener">CelesTrak / Active Satellites (CSV)</a> · 軌道計算: <a href="https://github.com/shashwatak/satellite-js" target="_blank" rel="noopener">satellite.js 6.0.1</a> · 1秒ごとの軌道計算をフレームごとに補間。視野角は天頂を中心とした全角です。視野内でも肉眼で見えるとは限りません。観測地点の座標は軌道データの取得先には送信しません。</footer>
+</div><footer>軌道データ: <a href="https://celestrak.org/NORAD/elements/gp.php?GROUP=active&amp;FORMAT=csv" target="_blank" rel="noopener">CelesTrak / Active Satellites (CSV)</a>（サーバーで共有） · 軌道計算: <a href="https://github.com/shashwatak/satellite-js" target="_blank" rel="noopener">satellite.js 6.0.1</a> · 1秒ごとの軌道計算をフレームごとに補間。視野角は天頂を中心とした全角です。視野内でも肉眼で見えるとは限りません。観測地点の座標は軌道データの取得先には送信しません。</footer>
 </main><script>
 'use strict';
 const $=id=>document.getElementById(id);
-const URL_CSV='https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=csv';
-const TWO_HOURS=7200000, KEY='satellite-radar-active-v1', ATTEMPT=KEY+'-attempt';
+const URL_CSV='./satellites.csv';
+const REFRESH_MS=300000, STALE_MS=10800000, KEY='satellite-radar-active-v1';
 const DEG=180/Math.PI, RAD=Math.PI/180;
-let records=[], above=[], selected=null, observer={latitude:35.6812*RAD,longitude:139.7671*RAD,height:0}, pointLabel='東京駅付近（初期値）', sourceLabel='', fetchedAt=0, loading=false, stopped=false, lastError='', cache=null, lastAttempt=0, drawn=[];
+let records=[], above=[], selected=null, observer={latitude:35.6812*RAD,longitude:139.7671*RAD,height:0}, pointLabel='東京駅付近（初期値）', sourceLabel='', fetchedAt=0, loading=false, lastError='', cache=null, drawn=[];
 const canvas=$('radar'),ctx=canvas.getContext('2d');
 const SAMPLE_MS=1000;
 const MOTION_EPSILON = 1e-8;
@@ -40,8 +40,8 @@ function updateFov(){const input=$('fov');if(!input.checkValidity()||!input.valu
 $('fov').addEventListener('input',updateFov);
 $('fov').addEventListener('change',()=>{if(!$('fov').checkValidity()||!$('fov').value.trim())$('fov').value=fov;});
 function status(message,error=false){$('status').textContent=message;$('status').classList.toggle('error',error)}
-function summary(){return `${pointLabel} | 緯度 ${(observer.latitude*DEG).toFixed(5)}° / 経度 ${(observer.longitude*DEG).toFixed(5)}° | ${records.length?sourceLabel+'：'+records.length.toLocaleString()+'件':'軌道データ未取得'}${fetchedAt?'（'+new Date(fetchedAt).toLocaleString('ja-JP')+' 読込）':''}`}
-function showStatus(){status(summary()+(lastError?' | '+lastError:''),Boolean(lastError))}
+function summary(){return `${pointLabel} | 緯度 ${(observer.latitude*DEG).toFixed(5)}° / 経度 ${(observer.longitude*DEG).toFixed(5)}° | ${records.length?sourceLabel+'：'+records.length.toLocaleString()+'件':'軌道データ未取得'}${fetchedAt?'（'+new Date(fetchedAt).toLocaleString('ja-JP')+' データ更新）':''}`}
+function showStatus(){const stale=records.length&&fetchedAt&&Date.now()-fetchedAt>STALE_MS?' | 保存データが古くなっています（推定精度に注意）':'';status(summary()+stale+(lastError?' | '+lastError:''),Boolean(lastError&&!records.length))}
 function applyLocation(label){const fields=['lat','lon','alt'].map(k=>$(k));if(fields.some(e=>e.value.trim()===''||!e.checkValidity())){status('緯度・経度・標高を正しく入力してください。',true);return;}const [lat,lon,alt]=fields.map(e=>Number(e.value));if(![lat,lon,alt].every(Number.isFinite)||Math.abs(lat)>90||Math.abs(lon)>180){status('座標が範囲外です。',true);return;}observer={latitude:lat*RAD,longitude:lon*RAD,height:alt/1000};pointLabel=label;invalidateSamples();showStatus();tick()}
 $('apply').onclick=()=>applyLocation('手動指定');
 $('geo').onclick=()=>{if(!navigator.geolocation){status('位置情報を利用できません。座標を手動入力してください。',true);return;} $('geo').disabled=true; navigator.geolocation.getCurrentPosition(p=>{$('geo').disabled=false;$('lat').value=p.coords.latitude;$('lon').value=p.coords.longitude;$('alt').value=p.coords.altitude??0;applyLocation('現在地');},e=>{$('geo').disabled=false;status('現在地を取得できませんでした。HTTPS / localhost とブラウザの権限を確認するか、手動入力してください。',true);},{enableHighAccuracy:false,timeout:15000,maximumAge:60000});};
@@ -50,9 +50,28 @@ function parseCSV(text){let rows=[],row=[],field='',quoted=false; text=text.repl
 function setData(csv,label,time){const next=[];for(const row of parseCSV(csv)){try{const omm={...row};for(const k of ['MEAN_MOTION','ECCENTRICITY','INCLINATION','RA_OF_ASC_NODE','ARG_OF_PERICENTER','MEAN_ANOMALY','EPHEMERIS_TYPE','NORAD_CAT_ID','ELEMENT_SET_NO','REV_AT_EPOCH','BSTAR','MEAN_MOTION_DOT','MEAN_MOTION_DDOT']){if(k in omm)omm[k]=Number(omm[k]);}if(!Number.isFinite(omm.NORAD_CAT_ID)||omm.NORAD_CAT_ID<=0||!Number.isFinite(omm.MEAN_MOTION)||omm.MEAN_MOTION<=0)continue;const satrec=satellite.json2satrec(omm);if(!satrec||satrec.error)continue;next.push({id:String(omm.NORAD_CAT_ID),name:omm.OBJECT_NAME,satrec,epoch:omm.EPOCH});}catch(e){/* skip invalid elements */}}if(!next.length)throw Error('有効な軌道データがありません');records=next;invalidateSamples();sourceLabel=label;fetchedAt=time;lastError='';showStatus();tick()}
 function db(){return new Promise((resolve,reject)=>{const request=indexedDB.open(KEY,1);request.onupgradeneeded=()=>request.result.createObjectStore('cache');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});}
 async function store(mode,key,value){const d=await db();return new Promise((resolve,reject)=>{const tx=d.transaction('cache',mode);const s=tx.objectStore('cache');const r=mode==='readonly'?s.get(key):s.put(value,key);tx.oncomplete=()=>{d.close();resolve(r.result)};tx.onerror=()=>{d.close();reject(tx.error)};tx.onabort=()=>{d.close();reject(tx.error)}})}
-function getAttempt(){try{return Number(localStorage.getItem(ATTEMPT)||0)}catch{return 0}}
-function saveAttempt(value){lastAttempt=value;try{localStorage.setItem(ATTEMPT,String(value))}catch{}}
-async function loadData(){if(loading||stopped)return;if(!window.satellite?.json2satrec){lastError='satellite.js を読み込めません。ネット接続を確認してください。';showStatus();return;}if(cache&&Date.now()-cache.time<TWO_HOURS){if(!records.length)setData(cache.csv,'CelesTrak キャッシュ',cache.time);showStatus();return;}if(Date.now()-lastAttempt<TWO_HOURS){lastError='前回取得から2時間未満です。再取得を制限しています。CSVの手動読込は可能です。';showStatus();return;}loading=true;$('load').disabled=true;status('CelesTrakから軌道データを取得しています…');saveAttempt(Date.now());try{const response=await fetch(URL_CSV,{redirect:'error',signal:AbortSignal.timeout(30000)});if(response.status!==200)throw Error(`HTTP ${response.status}`);const csv=await response.text();const time=Date.now();setData(csv,'CelesTrak',time);cache={csv,time};try{await store('readwrite','active',cache)}catch{lastError='ブラウザにキャッシュを保存できませんでした。';showStatus();}}catch(e){stopped=true;lastError='取得失敗：'+e.message+'。自動再試行を停止しました。原因を確認するか、下部のCSVリンクから保存したファイルを読み込んでください。';showStatus();}finally{loading=false;$('load').disabled=stopped;}}
+// Read the shared file on our own server, never query CelesTrak from the browser.
+async function loadData(){
+  if(loading)return;
+  if(!window.satellite?.json2satrec){lastError='satellite.js を読み込めません。ネット接続を確認してください。';showStatus();return;}
+  loading=true;$('load').disabled=true;
+  if(!records.length)status('サーバーの軌道データを読み込んでいます…');
+  try{
+    const response=await fetch(URL_CSV,{cache:'no-cache',signal:AbortSignal.timeout(30000)});
+    if(!response.ok)throw Error('HTTP '+response.status);
+    const csv=await response.text();
+    const modified=Date.parse(response.headers.get('Last-Modified')||'');
+    const time=Number.isFinite(modified)?modified:(cache?.csv===csv?cache.time:Date.now());
+    if(!records.length||cache?.csv!==csv||!sourceLabel.startsWith('共有サーバー')){
+      setData(csv,'共有サーバー',time);
+    }else{fetchedAt=time;}
+    cache={csv,time};lastError='';showStatus();
+    try{await store('readwrite','active',cache)}catch{}
+  }catch(e){
+    lastError=records.length?'共有データの更新を確認できません。保存済みデータで表示を継続します。':'共有軌道データが未配置、または読み込めません（'+e.message+'）。管理者は satellites.csv を確認してください。';
+    showStatus();
+  }finally{loading=false;$('load').disabled=false;}
+}
 $('load').onclick=loadData;
 $('file').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{if(!window.satellite?.json2satrec)throw Error('satellite.js 未読込');setData(await file.text(),'手動CSV（'+file.name+'）',Date.now());}catch(err){lastError=err.message;showStatus()}finally{e.target.value=''}};
 // Sample positions at absolute one-second boundaries. The second sample is
@@ -117,6 +136,14 @@ function animate(){
   if(window.satellite&&records.length&&sampleStart?.ms!==Math.floor(ms/SAMPLE_MS)*SAMPLE_MS)tick();
   draw();requestAnimationFrame(animate);
 }
-async function init(){tick();requestAnimationFrame(animate);setInterval(()=>{if(!records.length)tick();},1000);if(!window.satellite?.json2satrec){lastError='軌道計算ライブラリを読み込めません。ネット接続を確認してください。';showStatus();return;}lastAttempt=getAttempt();try{cache=await store('readonly','active');if(cache){lastAttempt=Math.max(lastAttempt,cache.time);setData(cache.csv,'CelesTrak キャッシュ',cache.time)}}catch{}if(!cache||Date.now()-cache.time>=TWO_HOURS)await loadData();setInterval(()=>{if(!document.hidden&&!stopped&&(!cache||Date.now()-cache.time>=TWO_HOURS)&&Date.now()-lastAttempt>=TWO_HOURS)loadData()},60000);}
+async function init(){
+  tick();requestAnimationFrame(animate);
+  setInterval(()=>{if(!records.length)tick();},1000);
+  if(!window.satellite?.json2satrec){lastError='軌道計算ライブラリを読み込めません。ネット接続を確認してください。';showStatus();return;}
+  try{cache=await store('readonly','active');if(cache)setData(cache.csv,'ブラウザ保存データ',cache.time);}catch{}
+  await loadData();
+  setInterval(()=>{if(!document.hidden)loadData();},REFRESH_MS);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadData();});
+}
 init();
 </script></body></html>
