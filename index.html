@@ -219,6 +219,12 @@ function color(s){return '#69e1ce'}
 let radarLabels=[], radarLabelChoices=new Map();
 const RADAR_LABEL_FONT='11px system-ui,sans-serif';
 const RADAR_LABEL_HIT_PAD=5;
+const RADAR_LABEL_FADE_PX=24; // Fade distance inside the radar edge (CSS pixels).
+function radarLabelOpacity(distance,r,markerExtent){
+  const fadeWidth=Math.min(RADAR_LABEL_FADE_PX,r);
+  const t=Math.max(0,Math.min(1,(r+markerExtent-distance)/(fadeWidth+markerExtent)));
+  return t*t*(3-2*t); // Smoothstep: smooth fade at both ends.
+}
 function drawRadarLabels(width,height,cx,cy,r){
   radarLabels=[];
   const nextChoices=new Map(), occupied=new Map(), cellSize=40;
@@ -230,7 +236,8 @@ function drawRadarLabels(width,height,cx,cy,r){
   }
   function reserve(box){cells(box,key=>{if(!occupied.has(key))occupied.set(key,[]);occupied.get(key).push(box);return false;});}
   function blocked(box){return cells(box,key=>(occupied.get(key)||[]).some(b=>box.left<b.right&&box.right>b.left&&box.top<b.bottom&&box.bottom>b.top));}
-  const visible=drawn.filter(p=>Math.hypot(p.x-cx,p.y-cy)<=r);
+  // Include partially visible markers until their outer edge leaves the circle.
+  const visible=drawn.slice();
   for(const p of drawn){const m=p.s.id===selected?10:6;reserve({left:p.x-m,right:p.x+m,top:p.y-m,bottom:p.y+m});}
   // Keep the compass letters readable too.
   for(const a of [0,90,180,270]){const x=cx+(r+16)*Math.sin(a*RAD),y=cy-(r+16)*Math.cos(a*RAD);reserve({left:x-9,right:x+9,top:y-9,bottom:y+9});}
@@ -238,6 +245,10 @@ function drawRadarLabels(width,height,cx,cy,r){
   // Use stable priorities and reuse the previous placement to reduce flicker.
   visible.sort((a,b)=>Number(b.s.id===selected)-Number(a.s.id===selected)||Number(b.s.moving)-Number(a.s.moving)||String(a.s.id).localeCompare(String(b.s.id)));
   for(const p of visible){
+    const isSelected=p.s.id===selected;
+    const markerExtent=isSelected?9.5:(p.s.moving?3.2:2.4);
+    const fade=radarLabelOpacity(Math.hypot(p.x-cx,p.y-cy),r,markerExtent);
+    if(fade<=0)continue;
     const name=String(p.s.name||p.s.id),textWidth=ctx.measureText(name).width;
     const right=p.x>=cx?1:-1, up=p.y<=cy?-1:1;
     const candidates=[];
@@ -251,14 +262,13 @@ function drawRadarLabels(width,height,cx,cy,r){
       const box={left:textX-RADAR_LABEL_HIT_PAD,right:textX+textWidth+RADAR_LABEL_HIT_PAD,top:elbowY-10,bottom:elbowY+10};
       if(box.left<3||box.right>width-3||box.top<3||box.bottom>height-3||blocked(box))continue;
       reserve(box);nextChoices.set(p.s.id,choice);
-      radarLabels.push({...box,s:p.s,x:p.x,y:p.y});
-      const isSelected=p.s.id===selected;
-      ctx.globalAlpha=isSelected?1:(p.s.moving?0.8:0.48);
+      if(fade>=0.05)radarLabels.push({...box,s:p.s,x:p.x,y:p.y});
+      ctx.globalAlpha=fade*(isSelected?1:(p.s.moving?0.8:0.48));
       ctx.strokeStyle=color(p.s);ctx.beginPath();
       const distance=Math.hypot(elbowX-p.x,elbowY-p.y),gap=isSelected?10:5;
       ctx.moveTo(p.x+(elbowX-p.x)*gap/distance,p.y+(elbowY-p.y)*gap/distance);
       ctx.lineTo(elbowX,elbowY);ctx.lineTo(endX,elbowY);ctx.stroke();
-      ctx.globalAlpha=isSelected?1:(p.s.moving?1:.72);
+      ctx.globalAlpha=fade*(isSelected?1:(p.s.moving?1:.72));
       ctx.fillStyle=isSelected?'#fff':'#b8cbd8';ctx.fillText(name,textX,elbowY);
       break;
     }
