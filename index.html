@@ -175,6 +175,56 @@ function tick(){
   renderDetail(now);
 }
 function color(s){return /\bISS\b|TIANGONG|CSS \(/i.test(s.name)?'#ffce74':/STARLINK/i.test(s.name)?'#9aaaff':'#69e1ce'}
+// Names are drawn outside the circular marker clip, within the canvas.
+let radarLabels=[], radarLabelChoices=new Map();
+const RADAR_LABEL_FONT='11px system-ui,sans-serif';
+const RADAR_LABEL_HIT_PAD=5;
+function drawRadarLabels(width,height,cx,cy,r){
+  radarLabels=[];
+  const nextChoices=new Map(), occupied=new Map(), cellSize=40;
+  function cells(box,visit){
+    for(let j=Math.floor(box.top/cellSize);j<=Math.floor(box.bottom/cellSize);j++)
+      for(let i=Math.floor(box.left/cellSize);i<=Math.floor(box.right/cellSize);i++)
+        if(visit(i+','+j))return true;
+    return false;
+  }
+  function reserve(box){cells(box,key=>{if(!occupied.has(key))occupied.set(key,[]);occupied.get(key).push(box);return false;});}
+  function blocked(box){return cells(box,key=>(occupied.get(key)||[]).some(b=>box.left<b.right&&box.right>b.left&&box.top<b.bottom&&box.bottom>b.top));}
+  const visible=drawn.filter(p=>Math.hypot(p.x-cx,p.y-cy)<=r);
+  for(const p of drawn){const m=p.s.id===selected?10:6;reserve({left:p.x-m,right:p.x+m,top:p.y-m,bottom:p.y+m});}
+  // Keep the compass letters readable too.
+  for(const a of [0,90,180,270]){const x=cx+(r+16)*Math.sin(a*RAD),y=cy-(r+16)*Math.cos(a*RAD);reserve({left:x-9,right:x+9,top:y-9,bottom:y+9});}
+  ctx.save();ctx.font=RADAR_LABEL_FONT;ctx.textBaseline='middle';ctx.textAlign='left';ctx.lineWidth=1;
+  // Use stable priorities and reuse the previous placement to reduce flicker.
+  visible.sort((a,b)=>Number(b.s.id===selected)-Number(a.s.id===selected)||Number(b.s.moving)-Number(a.s.moving)||String(a.s.id).localeCompare(String(b.s.id)));
+  for(const p of visible){
+    const name=String(p.s.name||p.s.id),textWidth=ctx.measureText(name).width;
+    const right=p.x>=cx?1:-1, up=p.y<=cy?-1:1;
+    const candidates=[];
+    for(const length of [22,36,52])for(const [sx,sy] of [[right,up],[right,-up],[-right,up],[-right,-up]])candidates.push({sx,sy,length});
+    // The remembered choice is an absolute direction, not a changing quadrant index.
+    const prior=radarLabelChoices.get(p.s.id);
+    if(prior)candidates.unshift(prior);
+    for(const choice of candidates){
+      const {sx,sy,length}=choice, elbowX=p.x+sx*length, elbowY=p.y+sy*length*.65;
+      const endX=elbowX+sx*13, textX=sx===1?endX+4:endX-4-textWidth;
+      const box={left:textX-RADAR_LABEL_HIT_PAD,right:textX+textWidth+RADAR_LABEL_HIT_PAD,top:elbowY-10,bottom:elbowY+10};
+      if(box.left<3||box.right>width-3||box.top<3||box.bottom>height-3||blocked(box))continue;
+      reserve(box);nextChoices.set(p.s.id,choice);
+      radarLabels.push({...box,s:p.s,x:p.x,y:p.y});
+      const isSelected=p.s.id===selected;
+      ctx.globalAlpha=isSelected?1:(p.s.moving?0.8:0.48);
+      ctx.strokeStyle=color(p.s);ctx.beginPath();
+      const distance=Math.hypot(elbowX-p.x,elbowY-p.y),gap=isSelected?10:5;
+      ctx.moveTo(p.x+(elbowX-p.x)*gap/distance,p.y+(elbowY-p.y)*gap/distance);
+      ctx.lineTo(elbowX,elbowY);ctx.lineTo(endX,elbowY);ctx.stroke();
+      ctx.globalAlpha=isSelected?1:(p.s.moving?1:.72);
+      ctx.fillStyle=isSelected?'#fff':'#b8cbd8';ctx.fillText(name,textX,elbowY);
+      break;
+    }
+  }
+  ctx.restore();radarLabelChoices=nextChoices;
+}
 function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height)return;const dpr=Math.min(window.devicePixelRatio||1,2);if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);const cx=width/2,cy=height/2,r=Math.min(width,height)*.425;ctx.fillStyle='#0b1520';ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#294353';ctx.lineWidth=1;ctx.font='11px ui-monospace,monospace';ctx.fillStyle='#7794a8';ctx.textAlign='left';for(const fraction of [1,2/3,1/3]){const e=90-fov/2*fraction,rr=r*fraction;ctx.beginPath();ctx.arc(cx,cy,rr,0,Math.PI*2);ctx.stroke();ctx.fillText(Number(e.toFixed(1))+'°',cx+5,cy-rr+13);}for(let a=0;a<360;a+=30){const t=a*RAD;ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+r*Math.sin(t),cy-r*Math.cos(t));ctx.stroke();}ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#a9c0d1';ctx.font='bold 13px system-ui';for(const [a,label] of [[0,'N'],[90,'E'],[180,'S'],[270,'W']])ctx.fillText(label,cx+(r+16)*Math.sin(a*RAD),cy-(r+16)*Math.cos(a*RAD));ctx.font='10px system-ui';ctx.fillText('90°',cx,cy+12);drawn=[];
   // Clip only the satellite markers (including their glow and selection ring).
   // The center may travel outside the circle while a portion is still visible.
@@ -183,6 +233,7 @@ function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!wi
     const markerRadius=s.id===selected?5:(s.moving?3.2:2.4);
     if(rr<r+(s.id===selected?9.5:markerRadius))drawn.push({x,y,s});ctx.save();ctx.globalAlpha=s.moving?1:0.25;ctx.fillStyle=color(s);ctx.beginPath();ctx.arc(x,y,s.id===selected?5:(s.moving?3.2:2.4),0,Math.PI*2);ctx.fill();if(s.moving){ctx.shadowBlur=8;ctx.shadowColor=color(s);ctx.beginPath();ctx.arc(x,y,s.id===selected?5:(s.moving?3.2:2.4),0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;}if(s.id===selected){ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.beginPath();ctx.arc(x,y,9,0,Math.PI*2);ctx.stroke();}ctx.restore();}
   ctx.restore(); // End circular clipping before drawing other UI.
+  drawRadarLabels(width,height,cx,cy,r);
   if(!records.length){ctx.fillStyle='#93a8bb';ctx.fillText(t('waiting'),cx,cy-18)}}
 function select(id){
   selected=id;
@@ -363,6 +414,10 @@ function satelliteAtPointer(clientX,clientY){
   const rect=canvas.getBoundingClientRect();
   const x=clientX-rect.left,y=clientY-rect.top;
   if(x<0||y<0||x>=rect.width||y>=rect.height)return null;
+  // Text may extend outside the radar circle, but remains clickable.
+  for(const label of radarLabels){
+    if(x>=label.left&&x<=label.right&&y>=label.top&&y<=label.bottom)return label;
+  }
   const width=canvas.clientWidth,height=canvas.clientHeight,r=Math.min(width,height)*.425;
   if(Math.hypot(x-width/2,y-height/2)>r)return null;
   let nearest=null,best=SATELLITE_HIT_RADIUS;
