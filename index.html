@@ -219,11 +219,10 @@ function color(s){return '#69e1ce'}
 let radarLabels=[], radarLabelChoices=new Map();
 const RADAR_LABEL_FONT='11px system-ui,sans-serif';
 const RADAR_LABEL_HIT_PAD=5;
-const RADAR_LABEL_FADE_PX=24; // Fade distance inside the radar edge (CSS pixels).
+// Keep the normal label opacity until the marker starts crossing the radar edge.
 function radarLabelOpacity(distance,r,markerExtent){
-  const fadeWidth=Math.min(RADAR_LABEL_FADE_PX,r);
-  const t=Math.max(0,Math.min(1,(r+markerExtent-distance)/(fadeWidth+markerExtent)));
-  return t*t*(3-2*t); // Smoothstep: smooth fade at both ends.
+  const t=Math.max(0,Math.min(1,(r+markerExtent-distance)/(2*markerExtent)));
+  return t*t*(3-2*t); // Fade only while the marker crosses the edge.
 }
 function drawRadarLabels(width,height,cx,cy,r){
   radarLabels=[];
