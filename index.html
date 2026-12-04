@@ -18,8 +18,8 @@
 .detail-toolbar h2{margin:0}.detail-toolbar button{font:26px/1 system-ui,sans-serif;padding:0;width:40px;height:40px;flex:0 0 40px;display:grid;place-items:center}
 @media(max-width:850px){.layout.detail-open{grid-template-columns:minmax(0,1fr)}.detail-panel{position:fixed;right:0;top:0;bottom:0;z-index:20;width:min(420px,100%);max-height:none;border-radius:12px 0 0 12px;box-shadow:-10px 0 40px #0008;padding:18px;padding-top:max(18px,env(safe-area-inset-top));padding-bottom:max(18px,env(safe-area-inset-bottom))}.detail-toolbar{top:0}canvas{height:clamp(260px,60vh,750px);height:clamp(260px,60dvh,750px)}}
 #radarError{color:#ffc0a5;font-size:12px;margin:0 0 8px}#radarError[hidden]{display:none!important}
-/* Fit the radar to the viewport, leaving only the controls and attribution. */
-main{height:100vh;height:100dvh;min-height:220px;padding:clamp(6px,1vw,12px);display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:6px}
+/* Fit the radar to the viewport, leaving only the language control. */
+main{height:100vh;height:100dvh;min-height:220px;padding:clamp(6px,1vw,12px);display:grid;grid-template-rows:auto minmax(0,1fr);gap:6px}
 header{justify-content:flex-end;margin:0;gap:6px;min-width:0}
 .header-tools{gap:8px 14px;justify-content:flex-end;min-width:0}
 .header-tools label{display:flex;align-items:center;gap:6px}
@@ -29,9 +29,8 @@ header{justify-content:flex-end;margin:0;gap:6px;min-width:0}
 #radar{flex:1 1 0;min-height:0;height:0;width:100%}
 #radarError{flex:none;margin:4px 8px}
 .detail-panel{max-height:100%;align-self:start}
-footer{margin:0;line-height:1.35;overflow-wrap:anywhere}
 @media(max-width:850px){.detail-panel{max-height:none}}
-@media(max-width:420px){.header-tools{gap:4px 8px}footer{font-size:10px}}
+@media(max-width:420px){.header-tools{gap:4px 8px}}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/satellite.js/6.0.1/satellite.min.js"></script>
 </head>
@@ -43,7 +42,17 @@ footer{margin:0;line-height:1.35;overflow-wrap:anywhere}
 <div class="detail-toolbar"><h2 id="detailHeading"><span data-i18n="detailHeading">衛星の詳細</span></h2><button id="closeDetail" type="button" data-i18n-aria="closeDetail" aria-label="閉じる">×</button></div>
 <div class="detail" id="detail"></div>
 </aside>
-</div><footer><span data-i18n="source">軌道データ</span>: <a href="https://celestrak.org/NORAD/elements/gp.php?GROUP=active&amp;FORMAT=csv" target="_blank" rel="noopener">CelesTrak / Active Satellites (CSV)</a> (<span data-i18n="shared">共有サーバー</span>) · <span data-i18n="calc">軌道計算</span>: <a href="https://github.com/shashwatak/satellite-js" target="_blank" rel="noopener">satellite.js 6.0.1</a> · <span data-i18n="footer">1秒ごとの軌道計算をフレームごとに補間。視野角は天頂を中心とした全角です。視野内でも肉眼で見えるとは限りません。観測地点の座標は軌道データの取得先には送信しません。</span></footer>
+</div><!--
+Orbital data: CelesTrak / Active Satellites (CSV)
+https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=csv
+Usage policy: https://celestrak.org/usage-policy.php
+Orbit calculation: satellite.js 6.0.1 (MIT License)
+https://github.com/shashwatak/satellite-js/blob/6.0.1/LICENSE.md
+Orbit positions are calculated once per second and interpolated each frame.
+Field of view is the full angle centered on the zenith.
+Satellites in view may not be visible to the naked eye.
+Observer coordinates are not sent to the orbital data provider.
+-->
 </main><script>
 'use strict';
 const $=id=>document.getElementById(id);
