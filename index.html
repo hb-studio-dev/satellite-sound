@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Satellite Radar</title>
 <style>
-:root{color-scheme:dark;--bg:#090f18;--panel:#101a26;--line:#263747;--muted:#93a8bb;--ink:#e4eef7;--accent:#69e1ce}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui,sans-serif}main{width:100%;margin:auto;padding:clamp(14px,3vw,36px)}header{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:24px}.eyebrow{font-size:11px;letter-spacing:.24em;color:var(--accent);text-transform:uppercase}h1{font-size:clamp(24px,4vw,38px);line-height:1.15;margin:6px 0;letter-spacing:-.04em}p{margin:0;color:var(--muted)}.clock{font:14px ui-monospace,monospace;color:var(--accent)}.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:0 0 14px}label{display:grid;gap:4px;color:var(--muted);font-size:12px}input,button,.file{border:1px solid var(--line);background:#152231;color:var(--ink);border-radius:7px;padding:9px 12px;font:inherit}input[type=number]{width:125px}button,.file{cursor:pointer}button:hover,.file:hover{border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}button.primary{background:#173d3b;color:#9ef8e8;border-color:#307368}.file{display:block;font-size:14px}.file input{display:none}.status{padding:11px 14px;border:1px solid var(--line);border-radius:8px;color:var(--muted);margin-bottom:16px;overflow-wrap:anywhere}.status.error{color:#ffc0a5;border-color:#724c3e}.layout{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}.layout.detail-open{grid-template-columns:minmax(0,1fr) minmax(300px,420px)}.panel{min-width:0;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:18px}.panel h2{font-size:15px;margin:0 0 10px;letter-spacing:.04em}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}.metric{border:1px solid var(--line);padding:9px;border-radius:7px;min-width:0}.metric small{display:block;color:var(--muted);font-size:10px}.metric strong{font:22px ui-monospace,monospace;color:var(--accent)}canvas{width:100%;height:clamp(260px,65vh,1200px);height:clamp(260px,65dvh,1200px);display:block;touch-action:manipulation;cursor:crosshair}.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);justify-content:center}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;background:#69e1ce}.dot.star{background:#9aaaff}.dot.iss{background:#ffce74}.dot.dim{opacity:.25}.detail{min-width:0;overflow-wrap:anywhere}.detail b{color:var(--accent)}footer{margin-top:16px;color:var(--muted);font-size:11px}a{color:var(--accent)}@media(max-width:420px){.panel{padding:10px}.metric strong{font-size:18px}input[type=number]{width:95px}}
+:root{color-scheme:dark;--bg:#090f18;--panel:#101a26;--line:#263747;--muted:#93a8bb;--ink:#e4eef7;--accent:#69e1ce}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui,sans-serif}main{width:100%;margin:auto;padding:clamp(14px,3vw,36px)}header{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:24px}.eyebrow{font-size:11px;letter-spacing:.24em;color:var(--accent);text-transform:uppercase}h1{font-size:clamp(24px,4vw,38px);line-height:1.15;margin:6px 0;letter-spacing:-.04em}p{margin:0;color:var(--muted)}.clock{font:14px ui-monospace,monospace;color:var(--accent)}.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:0 0 14px}label{display:grid;gap:4px;color:var(--muted);font-size:12px}input,button,.file{border:1px solid var(--line);background:#152231;color:var(--ink);border-radius:7px;padding:9px 12px;font:inherit}input[type=number]{width:125px}button,.file{cursor:pointer}button:hover,.file:hover{border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}button.primary{background:#173d3b;color:#9ef8e8;border-color:#307368}.file{display:block;font-size:14px}.file input{display:none}.status{padding:11px 14px;border:1px solid var(--line);border-radius:8px;color:var(--muted);margin-bottom:16px;overflow-wrap:anywhere}.status.error{color:#ffc0a5;border-color:#724c3e}.layout{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}.layout.detail-open{grid-template-columns:minmax(0,1fr) minmax(300px,420px)}.panel{min-width:0;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:18px}.panel h2{font-size:15px;margin:0 0 10px;letter-spacing:.04em}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}.metric{border:1px solid var(--line);padding:9px;border-radius:7px;min-width:0}.metric small{display:block;color:var(--muted);font-size:10px}.metric strong{font:22px ui-monospace,monospace;color:var(--accent)}canvas{width:100%;height:clamp(260px,65vh,1200px);height:clamp(260px,65dvh,1200px);display:block;touch-action:manipulation;cursor:default}.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);justify-content:center}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;background:#69e1ce}.dot.star{background:#9aaaff}.dot.iss{background:#ffce74}.dot.dim{opacity:.25}.detail{min-width:0;overflow-wrap:anywhere}.detail b{color:var(--accent)}footer{margin-top:16px;color:var(--muted);font-size:11px}a{color:var(--accent)}@media(max-width:420px){.panel{padding:10px}.metric strong{font-size:18px}input[type=number]{width:95px}}
 .header-tools{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.header-tools select{border:1px solid var(--line);background:#152231;color:var(--ink);border-radius:7px;padding:7px 10px;font:inherit;max-width:100%}.metric small{overflow-wrap:anywhere}
 .sat-info{margin-top:12px;padding-top:11px;border-top:1px solid var(--line);line-height:1.65}.sat-info p{margin:4px 0;color:var(--ink)}.sat-info small{display:block;color:var(--muted);font-size:11px}.sat-info a{display:block;margin-top:6px;font-size:11px}
 
@@ -338,14 +338,47 @@ function renderDetail(now){
  detailNodes.coords.textContent=t('subpoint')+'：'+t('lat')+' '+(geo.latitude*DEG).toFixed(3)+'° / '+t('lon')+' '+(geo.longitude*DEG).toFixed(3)+'°';
 }
 
-canvas.addEventListener('click',e=>{const rect=canvas.getBoundingClientRect();let nearest=null,best=13;for(const p of drawn){const d=Math.hypot(p.x-(e.clientX-rect.left),p.y-(e.clientY-rect.top));if(d<best){best=d;nearest=p}}if(nearest)select(nearest.s.id)});
+// Use the same hit area for hovering and selecting a satellite.
+const SATELLITE_HIT_RADIUS = 13; // CSS pixels
+let radarPointer = null;
+function satelliteAtPointer(clientX,clientY){
+  const rect=canvas.getBoundingClientRect();
+  const x=clientX-rect.left,y=clientY-rect.top;
+  if(x<0||y<0||x>=rect.width||y>=rect.height)return null;
+  let nearest=null,best=SATELLITE_HIT_RADIUS;
+  for(const p of drawn){
+    const d=Math.hypot(p.x-x,p.y-y);
+    if(d<best){best=d;nearest=p;}
+  }
+  return nearest;
+}
+function updateRadarCursor(){
+  const hit=radarPointer&&satelliteAtPointer(radarPointer.x,radarPointer.y);
+  const cursor=hit?'pointer':'default';
+  if(canvas.style.cursor!==cursor)canvas.style.cursor=cursor;
+}
+function trackRadarPointer(e){
+  if(e.pointerType==='touch')return;
+  radarPointer={x:e.clientX,y:e.clientY};
+  updateRadarCursor();
+}
+function clearRadarPointer(){radarPointer=null;updateRadarCursor();}
+canvas.addEventListener('pointerenter',trackRadarPointer);
+canvas.addEventListener('pointermove',trackRadarPointer);
+canvas.addEventListener('pointerleave',clearRadarPointer);
+canvas.addEventListener('pointercancel',clearRadarPointer);
+window.addEventListener('blur',clearRadarPointer);
+canvas.addEventListener('click',e=>{
+  const nearest=satelliteAtPointer(e.clientX,e.clientY);
+  if(nearest)select(nearest.s.id);
+});
 new ResizeObserver(draw).observe(canvas);
 // Render on every display frame. Refresh the prediction pair whenever the
 // wall clock crosses a sample boundary, including after a background tab resumes.
 function animate(){
   const ms=Date.now();
   if(window.satellite&&records.length&&sampleStart?.ms!==Math.floor(ms/SAMPLE_MS)*SAMPLE_MS)tick();
-  draw();requestAnimationFrame(animate);
+  draw();updateRadarCursor();requestAnimationFrame(animate);
 }
 async function init(){
   tick();requestAnimationFrame(animate);
