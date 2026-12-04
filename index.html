@@ -26,7 +26,7 @@
 <label><span data-i18n="lat">緯度</span> (°)<input id="lat" type="number" min="-90" max="90" step="any" value="35.6812"></label>
 <label><span data-i18n="lon">経度</span> (°)<input id="lon" type="number" min="-180" max="180" step="any" value="139.7671"></label>
 <label><span data-i18n="alt">標高</span> (m)<input id="alt" type="number" step="any" value="0"></label>
-<label><span data-i18n="fov">視野角（全角・°）</span><input id="fov" type="number" min="10" max="180" step="1" value="90"></label>
+<label><span data-i18n="fov">視野角（全角・°）</span><input id="fov" type="number" min="10" max="180" step="1" value="50"></label>
 <button id="apply"><span data-i18n="apply">座標を適用</span></button><button id="geo" class="primary"><span data-i18n="geo">現在地を取得</span></button>
 <button id="load"><span data-i18n="load">共有データ再読込</span></button><label class="file"><span data-i18n="file">CSVを読み込む</span><input id="file" type="file" accept=".csv,text/csv"></label>
 </div>
@@ -77,7 +77,7 @@ let records=[], above=[], selected=null, observer={latitude:35.6812*RAD,longitud
 const canvas=$('radar'),ctx=canvas.getContext('2d');
 const SAMPLE_MS=1000;
 const MOTION_EPSILON = 1e-8;
-let fov=90, sampleStart=null, sampleEnd=null, pairs=[];
+let fov=50, sampleStart=null, sampleEnd=null, pairs=[];
 function invalidateSamples(){sampleStart=null;sampleEnd=null;pairs=[];}
 function updateFov(){const input=$('fov');if(!input.checkValidity()||!input.value.trim())return;fov=Number(input.value);tick();}
 $('fov').addEventListener('input',updateFov);
