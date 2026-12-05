@@ -30,7 +30,10 @@ header{justify-content:flex-end;margin:0;gap:6px;min-width:0}
 #radarError{flex:none;margin:4px 8px}
 .detail-panel{max-height:100%;align-self:start}
 @media(min-width:851px){.detail-panel{position:absolute;top:0;right:0;width:min(420px,100%);z-index:20;box-shadow:0 8px 30px #0005}}
-@media(max-width:850px){.detail-panel{height:100vh;height:100dvh;max-height:100vh;max-height:100dvh}}
+@media(max-width:850px){
+  .detail-panel{position:fixed;inset:0; width:100%;max-width:none;height:100vh;height:100dvh;max-height:none;min-height:0;margin:0;border:0;border-radius:0;box-shadow:none;z-index:100;box-sizing:border-box;padding:0 max(18px,env(safe-area-inset-right)) max(18px,env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left));overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+  .detail-toolbar{top:0;padding-top:max(18px,env(safe-area-inset-top));padding-bottom:12px}
+}
 @media(max-width:420px){.header-tools{gap:4px 8px}}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/satellite.js/6.0.1/satellite.min.js"></script>
@@ -481,43 +484,43 @@ function wikiApi(lang,params){
  if(!/^(ja|en|zh|ko|fr|de|es|pt|it|ru)$/.test(lang))throw Error('Unsupported Wikipedia language');
  return fetch('https://'+lang+'.wikipedia.org/w/api.php?'+new URLSearchParams({action:'query',format:'json',formatversion:'2',origin:'*',redirects:'1',...params}),{signal:AbortSignal.timeout(10000)}).then(r=>{if(!r.ok)throw Error('HTTP '+r.status);return r.json();});
 }
-function wikiExtract(lang,title){
- const key=lang+'|'+title;if(wikiExtractCache.has(key))return wikiExtractCache.get(key);
+function wikiExtract(lang,title,loc=lang){
+ const key=loc+'|'+lang+'|'+title;if(wikiExtractCache.has(key))return wikiExtractCache.get(key);
  const task=(async()=>{try{
- const json=await wikiApi(lang,{titles:title,prop:'extracts|info|pageprops',inprop:'url',ppprop:'disambiguation',exintro:'1',explaintext:'1',exchars:'900'});
+ const json=await wikiApi(lang,{titles:title,prop:'extracts|info|pageprops',inprop:'url',ppprop:'disambiguation',exintro:'1',explaintext:'1',exchars:'900',...(lang==='zh'?{variant:loc.toLowerCase(),uselang:loc.toLowerCase()}: {})});
  const p=json.query?.pages?.[0];if(!p||p.missing||p.invalid||p.pageprops?.disambiguation!==undefined||!p.extract?.trim())return null;
  const article=wikiArticle(p.fullurl);if(!article||article.lang!==lang)return null;
  return {text:p.extract.trim(),url:p.fullurl,lang};
  }catch{return null;}})();wikiExtractCache.set(key,task);return task;
 }
-function wikiSeriesExtract(series,lang){
+function wikiSeriesExtract(series,loc){
+ const lang=wikiLocale(loc);
  const title=WIKI_SERIES_TITLES[series];if(!title)return Promise.resolve(null);
- const key=series+'|'+lang;if(wikiSeriesCache.has(key))return wikiSeriesCache.get(key);
- const task=(async()=>{if(lang==='en')return wikiExtract('en',title);
+ const key=series+'|'+loc;if(wikiSeriesCache.has(key))return wikiSeriesCache.get(key);
+ const task=(async()=>{if(lang==='en')return wikiExtract('en',title,loc);
  try{const json=await wikiApi('en',{titles:title,prop:'langlinks|pageprops',lllang:lang,lllimit:'1',ppprop:'disambiguation'});
  const p=json.query?.pages?.[0];if(p?.pageprops?.disambiguation!==undefined)return null;
- const local=p?.langlinks?.[0]?.title;if(local){const result=await wikiExtract(lang,local);if(result)return result;}
+ const local=p?.langlinks?.[0]?.title;if(local){const result=await wikiExtract(lang,local,loc);if(result)return result;}
  }catch{}
- return wikiExtract('en',title);
+ return null;
  })();wikiSeriesCache.set(key,task);return task;
 }
 function wikiDetailFor(s,info,metadata){
  if(metadata.pending)return null;
  const key=s.id+'|'+language;if(wikiDetailCache.has(key))return wikiDetailCache.get(key);
- const lang=wikiLocale(language),state={pending:true,data:null};wikiDetailCache.set(key,state);
+ const loc=language,lang=wikiLocale(loc),state={pending:true,data:null};wikiDetailCache.set(key,state);
  (async()=>{try{
  const candidates=[metadata.data?.article,metadata.data?.articleEn].filter(Boolean);
  for(const url of new Set(candidates)){
- const a=wikiArticle(url);if(!a)continue;
- const result=await wikiExtract(a.lang,a.title);if(result){state.data={...result,series:false};return;}
+ const a=wikiArticle(url);if(!a||a.lang!==lang)continue;
+ const result=await wikiExtract(lang,a.title,loc);if(result){state.data={...result,series:false};return;}
  }
- if(info){const result=await wikiSeriesExtract(info[0],lang);if(result)state.data={...result,series:true};}
+ if(info){const result=await wikiSeriesExtract(info[0],loc);if(result)state.data={...result,series:true};}
  }finally{state.pending=false;}})();return state;
 }
 function wikiDescriptionNote(data){
  const series=data.series?infoText('series'):'';
- const locale=data.lang!==wikiLocale(language)?new Intl.DisplayNames([language],{type:'language'}).of(data.lang):'';
- return [series,locale,'Wikipedia · CC BY-SA 4.0'].filter(Boolean).join(' · ');
+ return series;
 }
 
 function commonsImage(file){
@@ -559,10 +562,10 @@ function updateDetailMetadata(s,nodes){
  nodes.fields.affiliation.textContent=series==='Galileo (EU)'?GALILEO_OWNER[language]:(data?.owner||SERIES_OWNER[series]||(state.pending?dt('loading'):dt('unknown')));
  nodes.fields.launch.textContent=verified?.date||data?.date?dateLabel(verified?.date||data?.date):(state.pending?dt('loading'):dt('unknown'));
  nodes.fields.orbit.textContent=orbitLabel(s);
- nodes.paragraph.textContent=wiki?.data?.text||(info?describeSatellite(s):data?.description||infoText('unknown'));
+ nodes.paragraph.textContent=(wiki?.data?.lang===wikiLocale(language)?wiki.data.text:'')||(info?describeSatellite(s):data?.description||infoText('unknown'));
  nodes.descNote.replaceChildren();
  if(wiki?.data){
- const d=wiki.data;nodes.descNote.append(document.createTextNode(wikiDescriptionNote(d)+' · '));
+ const d=wiki.data,note=wikiDescriptionNote(d);if(note)nodes.descNote.append(document.createTextNode(note+' · '));
  nodes.descNote.append(externalLink('Wikipedia ↗',d.url),document.createTextNode(' · '),externalLink('CC BY-SA 4.0','https://creativecommons.org/licenses/by-sa/4.0/'));
  }else{nodes.descNote.textContent=[info?infoText('series'):'',wiki?.pending||state.pending?dt('loading'):''].filter(Boolean).join(' · ');}
  const imageKey=JSON.stringify([shown?.pending,shown?.data,reference,state.pending]);
