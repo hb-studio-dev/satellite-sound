@@ -112,7 +112,7 @@ let records=[], above=[], selected=null, observer=null, locationError=false, sou
 const canvas=$('radar'),ctx=canvas.getContext('2d');
 const SAMPLE_MS=1000;
 const MOTION_EPSILON = 1e-8;
-const fov=50;
+const fov=40;
 let sampleStart=null, sampleEnd=null, pairs=[];
 function invalidateSamples(){sampleStart=null;sampleEnd=null;pairs=[];}
 // Show only errors that prevent a meaningful radar display.
