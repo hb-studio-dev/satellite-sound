@@ -5,7 +5,7 @@
     audioFov: 65, levelAtDisplayEdge: .25,
     updateMs: 50, lookahead: .25, smoothing: .035,
     filterInterval: .10, filterWarmup: .035, filterFade: .12, filterUpdatesPerTick: 2,
-    sourceFade: .025, retireFade: .20, masterGain: .10,
+    sourceFade: .025, retireFade: .20, masterGain: .10, masterFadeIn: 3,
     meterAttack: .025, meterRelease: 4.0, meterWindow: 2048,
     meterDbMin: -60, meterDbMax: 0, markerExpansion: 13,
     bloomBase: 8, bloomExpansion: 24,
@@ -132,7 +132,7 @@
       this.active=false;this.ready=false;this.busy=false;this.voices=new Map();this.blocked=new Map();this.retiring=new Set();
       this.buffers={long:[],short:[]};
       this.meters=new Map();this.meterSamples=new Float32Array(CFG.meterWindow);this.meterTime=null;
-      this.muteUntil=0;this.startRequest=0;
+      this.muteUntil=0;this.startRequest=0;this.fadeInPending=false;
       button.addEventListener('click',()=>this.toggle());
       this.preloadPromise=this.preload();
     }
@@ -206,7 +206,8 @@
         this.hasPlayed=true;
         this.active=true;this.button.setAttribute('aria-pressed','true');
         this.report('');
-        ramp(this.output.gain,1,this.ctx.currentTime,this.ctx.currentTime+.08);
+        // Keep the master muted until the first source actually starts.
+        this.fadeInPending=true;
         this.tick();this.timer=setInterval(()=>{try{this.tick();}catch(e){console.error(e);this.stop();this.report('Sound processing failed. Try again.');}},CFG.updateMs);
       }catch(e){if(current()){console.error(e);this.stop();this.report('Sound Mode could not start. Try again.');}}
       finally{if(current()){this.busy=false;this.button.disabled=!this.ready;}}
@@ -233,7 +234,7 @@
       this.reverb=this.ctx.createConvolver();this.reverb.buffer=this.ir;this.send.connect(this.reverb).connect(this.mix);
     }
     stop(){
-      this.active=false;clearInterval(this.timer);this.button.setAttribute('aria-pressed','false');
+      this.active=false;this.fadeInPending=false;clearInterval(this.timer);this.button.setAttribute('aria-pressed','false');
       if(!this.ctx||!this.output)return;
       const now=this.ctx.currentTime;
       this.muteUntil=now+.10;
@@ -324,6 +325,12 @@
         src.onended=()=>{v.sources.delete(item);src.disconnect();edge.disconnect();};
         v.next=at+(v.kind==='long'?d*random(CFG.longRepeatMin,CFG.longRepeatMax):d+random(CFG.shortGapMin,CFG.shortGapMax));
         src.start(at);
+        if(this.fadeInPending){
+          this.fadeInPending=false;
+          // Anchor the fade to playback, even if location/data loading delayed it.
+          this.output.gain.setValueAtTime(0,at);
+          this.output.gain.linearRampToValueAtTime(1,at+CFG.masterFadeIn);
+        }
       }
     }
     retire(v,now){

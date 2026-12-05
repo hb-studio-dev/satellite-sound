@@ -182,3 +182,34 @@ test('history navigation cancels a pending Listen activation',async()=>{
   assert.equal(s.active,false);assert.equal(button.pressed,'false');
   delete window.AudioContext;
 });
+
+test('master fades in over three seconds from first playback, including restart',async()=>{
+  const audio={...ctx,currentTime:1,resume:async()=>{}};
+  let events=[];
+  const output=new Node();
+  output.gain.setValueAtTime=(value,time)=>events.push(['set',value,time]);
+  output.gain.linearRampToValueAtTime=(value,time)=>events.push(['ramp',value,time]);
+  const button={disabled:false,setAttribute(){}};
+  const s=Object.assign(Object.create(SatelliteSound.prototype),{
+    ctx:audio,ready:true,active:false,busy:false,startRequest:0,button,output,
+    voices:new Map(),blocked:new Map(),retiring:new Set(),report(){},tick(){},resetReverb(){}
+  });
+  const voice=()=>({kind:'long',asset:{buffer:{duration:20}},input:new Node(),sources:new Set(),next:audio.currentTime+.025});
+  await s.toggle({waitForPreload:true});
+  assert.equal(s.fadeInPending,true);
+  assert.deepEqual(events,[]); // still silent while waiting for satellite data
+  audio.currentTime=10;
+  s.schedule(voice(),10);
+  assert.deepEqual(events,[['set',0,10.025],['ramp',1,13.025]]);
+  s.schedule(voice(),10);
+  assert.equal(events.length,2); // subsequent satellite does not restart the master fade
+  s.stop();
+  assert.equal(s.fadeInPending,false);
+  assert.deepEqual(events.at(-1),['ramp',0,10.1]);
+  audio.currentTime=11;
+  events=[];
+  await s.toggle();
+  s.schedule(voice(),11);
+  assert.deepEqual(events,[['set',0,11.025],['ramp',1,14.025]]);
+  s.stop();
+});
