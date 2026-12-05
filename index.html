@@ -15,7 +15,7 @@
 .detail-panel[hidden]{display:none!important}
 .detail-panel{max-height:calc(65vh + 130px);max-height:calc(65dvh + 130px);overflow-y:auto;overscroll-behavior:contain;min-width:0}
 .detail-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;position:sticky;top:-18px;background:var(--panel);z-index:1;padding:0 0 12px;margin-bottom:12px;border-bottom:1px solid var(--line)}
-.detail-toolbar h2{margin:0}.detail-toolbar button{font:26px/1 system-ui,sans-serif;padding:0;width:40px;height:40px;flex:0 0 40px;display:grid;place-items:center}
+.detail-toolbar .sat-heading{flex:1;min-width:0}.detail-toolbar h2.sat-title{font-size:clamp(16px,2vw,22px);line-height:1.35;margin:0 0 6px;letter-spacing:normal;color:var(--accent);overflow-wrap:anywhere}.detail-toolbar .sat-norad{margin:0}.detail-toolbar button{font:26px/1 system-ui,sans-serif;padding:0;width:40px;height:40px;flex:0 0 40px;display:grid;place-items:center}
 @media(max-width:850px){.layout.detail-open{grid-template-columns:minmax(0,1fr)}.detail-panel{position:fixed;right:0;top:0;bottom:0;z-index:20;width:min(420px,100%);max-height:none;border-radius:12px 0 0 12px;box-shadow:-10px 0 40px #0008;padding:18px;padding-top:max(18px,env(safe-area-inset-top));padding-bottom:max(18px,env(safe-area-inset-bottom))}.detail-toolbar{top:0}canvas{height:clamp(260px,60vh,750px);height:clamp(260px,60dvh,750px)}}
 #radarError{color:#ffc0a5;font-size:12px;margin:0 0 8px}#radarError[hidden]{display:none!important}
 /* Fit the radar to the viewport, leaving only the language control. */
@@ -43,7 +43,7 @@ header{justify-content:flex-end;margin:0;gap:6px;min-width:0}
 <div class="layout" id="layout">
 <section class="sky-panel"><p id="radarError" role="alert" hidden></p><canvas id="radar" tabindex="0" data-i18n-aria="radar" aria-label="北を上とした天頂レーダー。中心は天頂、外周は視野角の境界。"></canvas></section>
 <aside class="panel detail-panel" id="detailPanel" aria-labelledby="detailHeading" hidden>
-<div class="detail-toolbar"><h2 id="detailHeading"><span data-i18n="detailHeading">衛星の詳細</span></h2><button id="closeDetail" type="button" data-i18n-aria="closeDetail" aria-label="閉じる">×</button></div>
+<div class="detail-toolbar"><div class="sat-heading"><h2 class="sat-title" id="detailHeading"></h2><div class="sat-norad" id="detailNorad"></div></div><button id="closeDetail" type="button" data-i18n-aria="closeDetail" aria-label="閉じる">×</button></div>
 <div class="detail" id="detail"></div>
 </aside>
 </div><!--
@@ -538,8 +538,9 @@ function commonsImage(file){
  }catch{}finally{state.pending=false;}})();return state;
 }
 function createDetail(s){
- const box=$('detail'), title=document.createElement('b');title.className='sat-title';title.textContent=s.name;
- const id=document.createElement('div');id.className='sat-norad';id.textContent='NORAD ID: '+s.id;
+ const box=$('detail');
+ $('detailHeading').textContent=s.name;
+ $('detailNorad').textContent='NORAD ID: '+s.id;
  const overview=document.createElement('div');overview.className='sat-overview';
  const figure=document.createElement('figure');figure.className='sat-figure';const picture=document.createElement('div');picture.className='sat-picture';picture.textContent=dt('loading');const caption=document.createElement('figcaption');figure.append(picture,caption);
  const facts=document.createElement('dl');facts.className='sat-facts';const fields={};
@@ -547,7 +548,7 @@ function createDetail(s){
  const note=document.createElement('div');note.className='sat-fact-note';note.textContent=dt('approximate');const factWrap=document.createElement('div');factWrap.append(facts,note);overview.append(figure,factWrap);
  const section=document.createElement('div');section.className='sat-info';const heading=document.createElement('b');heading.textContent=infoText('heading');const paragraph=document.createElement('p');const descNote=document.createElement('small');section.append(heading,paragraph,descNote);
  const live=document.createElement('div');live.className='sat-live';const altitude=document.createElement('div'),distance=document.createElement('div'),angles=document.createElement('div'),coords=document.createElement('div');live.append(altitude,distance,angles,coords);
- const sources=document.createElement('div');sources.className='sat-sources';box.replaceChildren(title,id,overview,section,live,sources);
+ const sources=document.createElement('div');sources.className='sat-sources';box.replaceChildren(overview,section,live,sources);
  return {fields,picture,caption,paragraph,descNote,altitude,distance,angles,coords,sources,metaKey:null,imageKey:null};
 }
 // Remove extract formatting artifacts without changing the description text.
