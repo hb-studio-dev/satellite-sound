@@ -7,6 +7,7 @@ on:
       - sound.js
       - compass.js
       - audio/**
+      - generate_audio_manifest.py
       - satellites.csv
       - update_satellites.py
       - .github/workflows/update-and-deploy.yml
@@ -66,6 +67,7 @@ jobs:
           mkdir -p _site
           cp index.html sound.js compass.js _site/
           cp -r audio _site/
+          python3 generate_audio_manifest.py _site/audio
           if [ -f satellites.csv ]; then
             cp satellites.csv _site/
           else
