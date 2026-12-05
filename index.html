@@ -177,16 +177,36 @@ function showStatus(){
     (!records.length&&lastError?t(lastError.key)+(lastError.detail?' ('+t(lastError.detail)+')':''):'');
   el.textContent=message;el.hidden=!message;
 }
+let locationWatchId=null, locationWatchGeneration=0;
+function stopCurrentLocation(){
+  // Ignore any callback already queued by a previous watch.
+  locationWatchGeneration++;
+  if(locationWatchId!==null){
+    navigator.geolocation.clearWatch(locationWatchId);
+    locationWatchId=null;
+  }
+}
 function requestCurrentLocation(){
-  const fail=()=>{locationError=true;showStatus();};
+  if(locationWatchId!==null)return;
+  const generation=++locationWatchGeneration;
+  // Keep the last valid observer during temporary GPS loss (e.g. a tunnel).
+  const fail=()=>{
+    if(generation!==locationWatchGeneration)return;
+    locationError=!observer;showStatus();
+  };
   if(!navigator.geolocation){fail();return;}
   try{
-    navigator.geolocation.getCurrentPosition(p=>{
+    locationWatchId=navigator.geolocation.watchPosition(p=>{
+      if(generation!==locationWatchGeneration)return;
       const {latitude,longitude,altitude}=p.coords;
       if(!Number.isFinite(latitude)||!Number.isFinite(longitude)||Math.abs(latitude)>90||Math.abs(longitude)>180){fail();return;}
-      observer={latitude:latitude*RAD,longitude:longitude*RAD,height:Number.isFinite(altitude)?altitude/1000:0};
-      locationError=false;invalidateSamples();showStatus();tick();
-    },fail,{enableHighAccuracy:false,timeout:15000,maximumAge:0});
+      const next={latitude:latitude*RAD,longitude:longitude*RAD,height:Number.isFinite(altitude)?altitude/1000:0};
+      locationError=false;showStatus();
+      if(observer&&observer.latitude===next.latitude&&observer.longitude===next.longitude&&observer.height===next.height)return;
+      // Recompute both prediction samples for the new location. Radar and
+      // audio share these samples, so both follow the moving observer.
+      observer=next;invalidateSamples();tick();
+    },fail,{enableHighAccuracy:true,timeout:15000,maximumAge:0});
   }catch(e){fail();}
 }
 // Quoted fields, embedded commas, CRLF and BOM are supported.
@@ -783,7 +803,6 @@ function animate(){
   draw();updateRadarCursor();requestAnimationFrame(animate);
 }
 async function init(){
-  requestCurrentLocation();
   tick();requestAnimationFrame(animate);
   setInterval(()=>{if(!records.length||!observer)tick();},1000);
   if(!window.satellite?.json2satrec){lastError={key:'libError'};showStatus();return;}
@@ -816,12 +835,14 @@ const sound=new SatelliteSound({
 const isRadarUrl=()=>new URLSearchParams(location.search).get('view')==='sky';
 let radarStarted=false;
 function startRadar(){
+  requestCurrentLocation();
   if(radarStarted)return;
   radarStarted=true;init();
 }
 function showView(radar){
   document.documentElement.dataset.view=radar?'sky':'landing';
   if(radar){startRadar();draw();}else{
+    stopCurrentLocation();
     sound.cancelStart();
     if(compass.enabled||compass.pending)compass.stop();
     if($('satLightbox').open)closeSatLightbox();
@@ -839,6 +860,11 @@ $('listenButton').addEventListener('click',()=>{
 window.addEventListener('popstate',()=>{
   sound.cancelStart();
   showView(isRadarUrl());
+});
+// Release GPS when leaving the document; resume after a back/forward cache restore.
+window.addEventListener('pagehide',stopCurrentLocation);
+window.addEventListener('pageshow',e=>{
+  if(e.persisted&&isRadarUrl())requestCurrentLocation();
 });
 $('listenButton').disabled=false;
 showView(isRadarUrl());
