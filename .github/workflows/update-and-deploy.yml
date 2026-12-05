@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - index.html
+      - sound.js
+      - compass.js
+      - audio/**
       - satellites.csv
       - update_satellites.py
       - .github/workflows/update-and-deploy.yml
@@ -61,7 +64,8 @@ jobs:
       - name: Prepare site
         run: |
           mkdir -p _site
-          cp index.html _site/
+          cp index.html sound.js compass.js _site/
+          cp -r audio _site/
           if [ -f satellites.csv ]; then
             cp satellites.csv _site/
           else

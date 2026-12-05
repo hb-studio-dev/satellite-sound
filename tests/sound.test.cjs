@@ -1,0 +1,141 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+global.window={};
+require('../sound.js');
+const {level,wet,strength,makeHrtf,meterDbLevel,meterEnvelope,shortLevel,markerAppearance}=window.SatelliteSoundMath;
+const {SatelliteSound}=window;
+const hrtf=JSON.parse(fs.readFileSync(__dirname+'/../audio/ku100.json'));
+class Param {
+  constructor(){this.value=0;}
+  setValueAtTime(v){this.value=v;} setTargetAtTime(v){this.value=v;}
+  linearRampToValueAtTime(v){this.value=v;}
+  cancelAndHoldAtTime(){}
+}
+class Node {
+  constructor(){this.gain=new Param();this.starts=[];this.stops=[];this.disconnected=false;this.sample=.2;this.bufferWrites=0;}
+  set buffer(v){this._buffer=v;this.bufferWrites++;} get buffer(){return this._buffer;}
+  getFloatTimeDomainData(a){a.fill(this.sample);}
+  connect(n){return n;} disconnect(n){if(!n)this.disconnected=true;} start(t){this.starts.push(t);} stop(t){this.stops.push(t);}
+}
+const ctx={currentTime:1,state:'running',createGain:()=>new Node(),createConvolver:()=>new Node(),createBufferSource:()=>new Node(),createAnalyser:()=>new Node(),
+  createBuffer:(c,n,s)=>{const data=Array.from({length:c},()=>new Float32Array(n));return {getChannelData:i=>data[i],length:n,numberOfChannels:c,sampleRate:s}}};
+test('envelope, wet and measured filter strength checkpoints',()=>{
+  for(const fov of [30,40,50,60]){
+    assert.equal(level(0,fov),1);assert.equal(level(fov,fov),.25);assert.equal(level(65,fov),0);
+    assert.ok(Math.abs(level(fov/2,fov)-.625)<1e-12);
+    assert.ok(Math.abs(level((fov+65)/2,fov)-.125)<1e-12);
+  }
+  for(const fov of [20,40,50,60]){
+    assert.equal(shortLevel(0,fov),1);
+    assert.ok(Math.abs(shortLevel(fov/2,fov)-.85)<1e-12);
+    assert.ok(Math.abs(shortLevel(fov,fov)-.7)<1e-12);
+  }
+  assert.equal(wet('short',0,100),.3);
+  assert.equal(wet('short',0,50000),.5);
+  assert.ok(Math.abs(wet('short',0,16000)-.4)<1e-12);
+  for(const fov of [20,40,50,60]){
+    const dead=fov*.1;
+    assert.equal(wet('long',0,500,fov),0);
+    assert.equal(wet('long',dead,500,fov),0);
+    assert.equal(wet('long',fov,500,fov),.5);
+    assert.equal(wet('long',65,500,fov),1);
+    assert.ok(Math.abs(wet('long',(dead+fov)/2,500,fov)-.25)<1e-12);
+    assert.ok(Math.abs(wet('long',(fov+65)/2,500,fov)-.75)<1e-12);
+  }
+  assert.deepEqual([0,.25,.5,.75,1].map(strength),[0,.5,1,1.25,1.5]);
+  for(let az=0;az<360;az+=10)for(const r of [0,.25,.5,.75,1]){
+    const f=makeHrtf(ctx,hrtf,az,r);
+    for(let ch=0;ch<2;ch++)assert.ok([...f.getChannelData(ch)].every(Number.isFinite));
+  }
+  assert.equal(makeHrtf(ctx,hrtf,0,0).getChannelData(0)[0],1);
+});
+test('pool uniqueness, repeat intervals and release on exit',async()=>{
+  ctx.currentTime=1;
+  const assets=(kind,n)=>Array.from({length:n},(_,i)=>({url:kind+i,buffer:{duration:20}}));
+  let sats=Array.from({length:4},(_,i)=>({id:String(i),kind:i===3?'meo':'leo',az:90,el:80,altitude:500}));
+  let fov=40;
+  const s=Object.assign(Object.create(SatelliteSound.prototype),{
+    active:true,ctx,hrtf,positions:()=>sats,orbit:s=>s.kind,heading:()=>0,displayFov:()=>fov,
+    buffers:{long:assets('long',2),short:assets('short',1)},voices:new Map(),blocked:new Map(),retiring:new Set(),
+    mix:new Node(),send:new Node(),meters:new Map(),meterSamples:new Float32Array(2048),meterTime:null
+  });
+  s.tick();
+  assert.equal(s.voices.size,3);assert.equal(s.blocked.size,1);
+  assert.equal(new Set([...s.voices.values()].map(v=>v.asset.url)).size,3);
+  for(const v of s.voices.values()){
+    const start=[...v.sources][0].src.starts[0],diff=v.next-start;
+    assert.ok(v.kind==='long'?diff>=17&&diff<=19:diff>=25&&diff<=30);
+  }
+  const v=s.voices.get('0');
+  assert.equal(v.gain.gain.value,level(20,40));
+  fov=20;s.tick();
+  assert.equal(v.gain.gain.value,.25);
+  assert.equal(v.send.gain.value,.5);assert.equal(v.dry.gain.value,.5);
+  s.updateMeters(1000);const initial=s.markerLevel('0');assert.ok(initial>0);
+  v.analyser.sample=0;s.updateMeters(1100);assert.ok(s.markerLevel('0')>initial*.95);
+  const original=v.filter.filter;assert.equal(original.bufferWrites,1);
+  sats=sats.map(x=>({...x,az:160}));ctx.currentTime=1.2;s.tick();
+  assert.ok(v.transition);assert.equal(original.bufferWrites,1);assert.notEqual(v.transition.next.filter,original);
+  assert.ok([...s.voices.values()].filter(x=>x.transition).length<=2);
+  ctx.currentTime=1.4;s.tick();assert.ok(original.disconnected);
+  sats=sats.filter(x=>x.id!=='0');s.tick();assert.equal(s.voices.size,2);assert.ok(s.blocked.has('2'));
+  sats=[];s.tick();assert.equal(s.voices.size,0);assert.equal(s.blocked.size,0);
+  ctx.currentTime=2;await new Promise(resolve=>setTimeout(resolve,350));assert.equal(s.retiring.size,0);
+});
+
+test('actual signal envelope has fast attack and very slow release',()=>{
+  assert.equal(meterDbLevel(new Float32Array(2048)),0);
+  assert.equal(meterDbLevel(new Float32Array(0)),0);
+  assert.equal(meterDbLevel(new Float32Array(2048).fill(.0001)),0);
+  for(const db of [-60,-50,-40,-30,-20,-10,0]){
+    const samples=new Float32Array(2048).fill(10**(db/20));
+    assert.ok(Math.abs(meterDbLevel(samples)-(db+60)/60)<1e-7);
+  }
+  assert.equal(meterDbLevel(new Float32Array(2048).fill(2)),1);
+  const impulse=new Float32Array(2048);impulse[0]=1;
+  assert.ok(Math.abs(meterDbLevel(impulse)-(20*Math.log10(.35)+60)/60)<1e-7);
+  assert.ok(meterEnvelope(0,1,.075)>.94);
+  assert.ok(meterEnvelope(1,0,1)>.77);
+  assert.ok(meterEnvelope(1,0,12)<.051);
+});
+
+test('stationary satellites use short and short is limited to the display FOV',async()=>{
+  ctx.currentTime=1;
+  let sats=[
+    {id:'static-leo',kind:'leo',moving:false,az:90,el:75,altitude:500},
+    {id:'static-geo',kind:'geo',moving:false,az:90,el:70,altitude:35000},
+    {id:'outside-short',kind:'meo',moving:true,az:90,el:65,altitude:15000},
+    {id:'outside-long',kind:'leo',moving:true,az:90,el:65,altitude:500}
+  ];
+  const assets=(kind,n)=>Array.from({length:n},(_,i)=>({url:kind+i,buffer:{duration:20}}));
+  const s=Object.assign(Object.create(SatelliteSound.prototype),{
+    active:true,ctx,hrtf,positions:()=>sats,orbit:s=>s.kind,heading:()=>0,displayFov:()=>40,
+    voices:new Map(),blocked:new Map(),retiring:new Set(),mix:new Node(),send:new Node(),
+    buffers:{long:assets('long',2),short:assets('short',3)}
+  });
+  s.tick();
+  assert.equal(s.voices.get('static-leo').kind,'short');
+  assert.equal(s.voices.get('static-geo').kind,'short');
+  assert.ok(Math.abs(s.voices.get('static-geo').gain.gain.value-.7)<1e-12);
+  assert.ok(Math.abs(s.voices.get('static-geo').send.gain.value-.5)<1e-12);
+  assert.equal(s.voices.get('static-leo').lastR,30/65);
+  assert.ok(!s.voices.has('outside-short'));assert.equal(s.voices.get('outside-long').kind,'long');
+  sats=sats.map(x=>x.id==='static-geo'?{...x,el:69}:x);s.tick();
+  assert.ok(!s.voices.has('static-geo'));
+  sats=sats.map(x=>x.id==='outside-short'?{...x,el:71}:x);s.tick();
+  assert.equal(s.voices.get('outside-short').kind,'short');
+  sats=[];s.tick();ctx.currentTime=2;await new Promise(resolve=>setTimeout(resolve,350));
+  assert.equal(s.retiring.size,0);
+});
+
+test('stationary satellite markers expand and bloom like moving markers when sounding',()=>{
+  const silent=markerAppearance(false,false,0);
+  assert.equal(silent.radius,2.4);assert.equal(silent.bloomAlpha,0);
+  for(const meter of [.125,.25,.5,1]){
+    assert.deepEqual(markerAppearance(false,false,meter),markerAppearance(true,false,meter));
+  }
+  assert.ok(markerAppearance(false,false,.05).radius>silent.radius);
+  assert.ok(markerAppearance(false,false,.05).bloomAlpha>0);
+  assert.ok(markerAppearance(false,false,1).bloomRadius>markerAppearance(false,false,.5).bloomRadius);
+});
