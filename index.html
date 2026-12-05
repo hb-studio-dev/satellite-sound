@@ -7,7 +7,7 @@
 <style>
 :root{color-scheme:dark;--bg:#101a26;--panel:#101a26;--line:#263747;--muted:#93a8bb;--ink:#e4eef7;--accent:#69e1ce}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui,sans-serif}main{width:100%;margin:auto;padding:clamp(14px,3vw,36px)}header{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:24px}.eyebrow{font-size:11px;letter-spacing:.24em;color:var(--accent);text-transform:uppercase}h1{font-size:clamp(24px,4vw,38px);line-height:1.15;margin:6px 0;letter-spacing:-.04em}p{margin:0;color:var(--muted)}.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:0 0 14px}label{display:grid;gap:4px;color:var(--muted);font-size:12px}input,button,.file{border:1px solid var(--line);background:#152231;color:var(--ink);border-radius:7px;padding:9px 12px;font:inherit}input[type=number]{width:125px}button,.file{cursor:pointer}button:hover,.file:hover{border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}button.primary{background:#173d3b;color:#9ef8e8;border-color:#307368}.file{display:block;font-size:14px}.file input{display:none}.status{padding:11px 14px;border:1px solid var(--line);border-radius:8px;color:var(--muted);margin-bottom:16px;overflow-wrap:anywhere}.status.error{color:#ffc0a5;border-color:#724c3e}.layout{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}.panel{min-width:0;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:18px}.panel h2{font-size:15px;margin:0 0 10px;letter-spacing:.04em}canvas{width:100%;height:clamp(260px,65vh,1200px);height:clamp(260px,65dvh,1200px);display:block;touch-action:manipulation;cursor:default}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;background:#69e1ce}.dot.star{background:#9aaaff}.dot.iss{background:#ffce74}.dot.dim{opacity:.25}.detail{min-width:0;overflow-wrap:anywhere}.detail b{color:var(--accent)}footer{margin-top:16px;color:var(--muted);font-size:11px}a{color:var(--accent)}@media(max-width:420px){.panel{padding:10px}input[type=number]{width:95px}}
 .header-tools{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.header-tools select{border:1px solid var(--line);background:#152231;color:var(--ink);border-radius:7px;padding:7px 10px;font:inherit;max-width:100%}
-.sat-info{margin-top:12px;padding-top:11px;border-top:1px solid var(--line);line-height:1.65}.sat-info p{margin:4px 0;color:var(--ink)}.sat-info small{display:block;color:var(--muted);font-size:11px}.sat-info a{display:block;margin-top:6px;font-size:11px}
+.sat-info{margin-top:12px;padding-top:11px;border-top:1px solid var(--line);line-height:1.65}.sat-info p{margin:4px 0;color:var(--ink)}.sat-info small{display:block;color:var(--muted);font-size:11px}.sat-info a{display:block;margin-top:6px;font-size:11px}.sat-info small a{display:inline;margin:0}.sat-info p{white-space:pre-line;overflow-wrap:anywhere}
 
 .sat-title{display:block;font-size:clamp(16px,2vw,22px);line-height:1.35;margin:0 0 6px;overflow-wrap:anywhere}.sat-norad{color:var(--muted);font-size:12px;margin-bottom:12px}.sat-overview{display:grid;grid-template-columns:minmax(0,145px) minmax(0,1fr);gap:12px;align-items:start}.sat-figure{margin:0;min-width:0}.sat-picture{position:relative;aspect-ratio:4/3;min-width:0;min-height:0;background:#0b1520;border:1px solid var(--line);border-radius:10px;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);place-items:center;overflow:hidden;text-align:center;color:var(--muted);font-size:11px;padding:4px}.sat-picture img{position:absolute;inset:4px;width:calc(100% - 8px);height:calc(100% - 8px);min-width:0;min-height:0;object-fit:contain;object-position:center;display:block}.sat-figure figcaption{font-size:10px;color:var(--muted);overflow-wrap:anywhere;line-height:1.4;margin-top:5px}.sat-figure a{color:var(--muted)}.sat-facts{margin:0;display:grid;gap:6px}.sat-fact{display:flex;flex-wrap:wrap;gap:3px 6px}.sat-fact dt{color:var(--muted);margin:0}.sat-fact dd{margin:0;overflow-wrap:anywhere}.sat-live{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;display:grid;gap:4px;font-variant-numeric:tabular-nums}.sat-info{margin-top:12px}.sat-info p{line-height:1.65}.sat-sources{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:10px;color:var(--muted);margin-top:8px}.sat-sources a{font-size:10px}.sat-fact-note{font-size:10px;color:var(--muted);margin-top:6px}@media(max-width:420px){.sat-overview{grid-template-columns:minmax(0,105px) minmax(0,1fr);gap:8px}}
 
@@ -432,12 +432,15 @@ function metadataFor(s){
  const id=String(s.id);if(!/^\d{1,9}$/.test(id)){state.pending=false;return state;}
  const ids=[id,id.padStart(5,'0')].filter((x,i,a)=>a.indexOf(x)===i).map(x=>JSON.stringify(x)).join(' ');
  const loc=language==='zh-Hans'?'zh-hans':language==='zh-Hant'?'zh-hant':language;
- const query=`SELECT ?item ?launch ?operatorLabel ?ownerLabel ?countryLabel ?image ?description WHERE {
+ const wikiLang=language.startsWith('zh-')?'zh':language;
+ const query=`SELECT ?item ?launch ?operatorLabel ?ownerLabel ?countryLabel ?image ?description ?article ?articleEn WHERE {
  VALUES ?norad { ${ids} } ?item wdt:P377 ?norad .
  OPTIONAL { ?item wdt:P619 ?launch . }
  OPTIONAL { ?item wdt:P137 ?operator . } OPTIONAL { ?item wdt:P127 ?owner . } OPTIONAL { ?item wdt:P17 ?country . }
  OPTIONAL { ?item wdt:P18 ?image . }
  OPTIONAL { ?item schema:description ?description . FILTER(LANG(?description) = "${loc}") }
+ OPTIONAL { ?article schema:about ?item; schema:isPartOf <https://${wikiLang}.wikipedia.org/> . }
+ OPTIONAL { ?articleEn schema:about ?item; schema:isPartOf <https://en.wikipedia.org/> . }
  SERVICE wikibase:label { bd:serviceParam wikibase:language "${loc},en". }
  } LIMIT 20`;
  (async()=>{try{
@@ -445,10 +448,78 @@ function metadataFor(s){
  const r=await fetch(u,{headers:{Accept:'application/sparql-results+json'},signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error('HTTP '+r.status);
  const rows=(await r.json()).results?.bindings||[];
  const items=[...new Set(rows.map(x=>x.item?.value).filter(Boolean))];
- if(items.length===1){const values=k=>[...new Set(rows.map(x=>x[k]?.value).filter(Boolean))];const dates=values('launch');state.data={url:items[0].replace(/^http:/,'https:'),date:dates.length===1?dates[0]:'',owner:values('operatorLabel').join(' / ')||values('ownerLabel').join(' / ')||values('countryLabel').join(' / '),image:imageFilename(values('image')[0]),description:values('description')[0]||''};}
+ if(items.length===1){const values=k=>[...new Set(rows.map(x=>x[k]?.value).filter(Boolean))];const dates=values('launch');state.data={url:items[0].replace(/^http:/,'https:'),date:dates.length===1?dates[0]:'',owner:values('operatorLabel').join(' / ')||values('ownerLabel').join(' / ')||values('countryLabel').join(' / '),image:imageFilename(values('image')[0]),description:values('description')[0]||'',article:values('article')[0]||'',articleEn:values('articleEn')[0]||''};}
  }catch{}finally{state.pending=false;}})();
  return state;
 }
+// Wikipedia article introductions. Exact articles are identified via the NORAD-matched
+// Wikidata item; series articles are explicit fallbacks, not fuzzy name searches.
+const WIKI_SERIES_TITLES={
+ 'SpaceX Starlink':'Starlink','SpaceX Starlink Direct to Cell':'Starlink',
+ 'Eutelsat OneWeb':'OneWeb satellite constellation','Amazon Kuiper':'Project Kuiper',
+ 'SES O3b':'O3b satellite constellation','APSTAR':'APSTAR',
+ 'Galileo (EU)':'Galileo (satellite navigation)','GPS (USA)':'Global Positioning System',
+ 'GLONASS':'GLONASS','BeiDou':'BeiDou','QZSS (みちびき / Michibiki)':'Quasi-Zenith Satellite System',
+ 'NavIC':'Indian Regional Navigation Satellite System','Himawari':'Himawari (satellite)',
+ 'Meteosat':'Meteosat','GOES':'Geostationary Operational Environmental Satellite','Metop':'MetOp',
+ 'Fengyun':'Fengyun','Landsat':'Landsat program','Copernicus Sentinel':'Sentinel (satellite)',
+ 'SkySat':'SkySat','Planet Flock':'Planet Labs','ICEYE':'ICEYE','Capella Space':'Capella Space',
+ 'WorldView':'WorldView (satellite series)','Iridium':'Iridium satellite constellation',
+ 'Globalstar':'Globalstar','ORBCOMM':'Orbcomm','Geespace GEESATCOM':'Geespace',
+ 'NASA TDRS':'Tracking and Data Relay Satellite','ISS':'International Space Station',
+ 'Tiangong':'Tiangong space station','Hubble Space Telescope':'Hubble Space Telescope'
+};
+const wikiExtractCache=new Map(),wikiSeriesCache=new Map(),wikiDetailCache=new Map();
+function wikiLocale(loc){return loc.startsWith('zh-')?'zh':loc;}
+function wikiArticle(url){
+ try{const u=new URL(url);const m=/^([a-z-]+)\.wikipedia\.org$/.exec(u.hostname);
+ if(u.protocol!=='https:'||!m||!u.pathname.startsWith('/wiki/'))return null;
+ return {lang:m[1],title:decodeURIComponent(u.pathname.slice(6)).replace(/_/g,' ')};
+ }catch{return null;}
+}
+function wikiApi(lang,params){
+ if(!/^(ja|en|zh|ko|fr|de|es|pt|it|ru)$/.test(lang))throw Error('Unsupported Wikipedia language');
+ return fetch('https://'+lang+'.wikipedia.org/w/api.php?'+new URLSearchParams({action:'query',format:'json',formatversion:'2',origin:'*',redirects:'1',...params}),{signal:AbortSignal.timeout(10000)}).then(r=>{if(!r.ok)throw Error('HTTP '+r.status);return r.json();});
+}
+function wikiExtract(lang,title){
+ const key=lang+'|'+title;if(wikiExtractCache.has(key))return wikiExtractCache.get(key);
+ const task=(async()=>{try{
+ const json=await wikiApi(lang,{titles:title,prop:'extracts|info|pageprops',inprop:'url',ppprop:'disambiguation',exintro:'1',explaintext:'1',exchars:'900'});
+ const p=json.query?.pages?.[0];if(!p||p.missing||p.invalid||p.pageprops?.disambiguation!==undefined||!p.extract?.trim())return null;
+ const article=wikiArticle(p.fullurl);if(!article||article.lang!==lang)return null;
+ return {text:p.extract.trim(),url:p.fullurl,lang};
+ }catch{return null;}})();wikiExtractCache.set(key,task);return task;
+}
+function wikiSeriesExtract(series,lang){
+ const title=WIKI_SERIES_TITLES[series];if(!title)return Promise.resolve(null);
+ const key=series+'|'+lang;if(wikiSeriesCache.has(key))return wikiSeriesCache.get(key);
+ const task=(async()=>{if(lang==='en')return wikiExtract('en',title);
+ try{const json=await wikiApi('en',{titles:title,prop:'langlinks|pageprops',lllang:lang,lllimit:'1',ppprop:'disambiguation'});
+ const p=json.query?.pages?.[0];if(p?.pageprops?.disambiguation!==undefined)return null;
+ const local=p?.langlinks?.[0]?.title;if(local){const result=await wikiExtract(lang,local);if(result)return result;}
+ }catch{}
+ return wikiExtract('en',title);
+ })();wikiSeriesCache.set(key,task);return task;
+}
+function wikiDetailFor(s,info,metadata){
+ if(metadata.pending)return null;
+ const key=s.id+'|'+language;if(wikiDetailCache.has(key))return wikiDetailCache.get(key);
+ const lang=wikiLocale(language),state={pending:true,data:null};wikiDetailCache.set(key,state);
+ (async()=>{try{
+ const candidates=[metadata.data?.article,metadata.data?.articleEn].filter(Boolean);
+ for(const url of new Set(candidates)){
+ const a=wikiArticle(url);if(!a)continue;
+ const result=await wikiExtract(a.lang,a.title);if(result){state.data={...result,series:false};return;}
+ }
+ if(info){const result=await wikiSeriesExtract(info[0],lang);if(result)state.data={...result,series:true};}
+ }finally{state.pending=false;}})();return state;
+}
+function wikiDescriptionNote(data){
+ const series=data.series?infoText('series'):'';
+ const locale=data.lang!==wikiLocale(language)?new Intl.DisplayNames([language],{type:'language'}).of(data.lang):'';
+ return [series,locale,'Wikipedia · CC BY-SA 4.0'].filter(Boolean).join(' · ');
+}
+
 function commonsImage(file){
  if(!file)return null;if(imageCache.has(file))return imageCache.get(file);
  const state={pending:true,data:null};imageCache.set(file,state);
@@ -481,14 +552,19 @@ function updateDetailMetadata(s,nodes){
  const exactFile=data?.image,refFile=SERIES_IMAGES[series],file=exactFile||refFile;
  const img=commonsImage(file),fallback=exactFile&&img&&!img.pending&&!img.data&&refFile&&refFile!==exactFile?commonsImage(refFile):null;
  const shown=fallback||img,reference=Boolean(!exactFile||fallback);
- const key=JSON.stringify([state.pending,data,shown?.pending,shown?.data,reference]);
+ const wiki=wikiDetailFor(s,info,state);
+ const key=JSON.stringify([state.pending,data,shown?.pending,shown?.data,reference,wiki?.pending,wiki?.data]);
  if(nodes.metaKey===key)return;nodes.metaKey=key;
  nodes.fields.purpose.textContent=info?dt(info[1]):dt('unknown');
  nodes.fields.affiliation.textContent=series==='Galileo (EU)'?GALILEO_OWNER[language]:(data?.owner||SERIES_OWNER[series]||(state.pending?dt('loading'):dt('unknown')));
  nodes.fields.launch.textContent=verified?.date||data?.date?dateLabel(verified?.date||data?.date):(state.pending?dt('loading'):dt('unknown'));
  nodes.fields.orbit.textContent=orbitLabel(s);
- nodes.paragraph.textContent=info?describeSatellite(s):data?.description||infoText('unknown');
- nodes.descNote.textContent=info?infoText('series'):'';
+ nodes.paragraph.textContent=wiki?.data?.text||(info?describeSatellite(s):data?.description||infoText('unknown'));
+ nodes.descNote.replaceChildren();
+ if(wiki?.data){
+ const d=wiki.data;nodes.descNote.append(document.createTextNode(wikiDescriptionNote(d)+' · '));
+ nodes.descNote.append(externalLink('Wikipedia ↗',d.url),document.createTextNode(' · '),externalLink('CC BY-SA 4.0','https://creativecommons.org/licenses/by-sa/4.0/'));
+ }else{nodes.descNote.textContent=[info?infoText('series'):'',wiki?.pending||state.pending?dt('loading'):''].filter(Boolean).join(' · ');}
  const imageKey=JSON.stringify([shown?.pending,shown?.data,reference,state.pending]);
  if(nodes.imageKey!==imageKey){nodes.imageKey=imageKey;nodes.caption.replaceChildren();nodes.picture.replaceChildren();
  if(shown?.data){const d=shown.data;const im=document.createElement('img');im.src=d.thumb;im.alt=reference?dt('reference'):dt('exactImage');im.referrerPolicy='no-referrer';im.onerror=()=>{if(im.isConnected)nodes.picture.textContent=dt('noImage');};nodes.picture.append(im);nodes.caption.append(document.createTextNode((reference?dt('reference'):dt('exactImage'))+' · '));nodes.caption.append(externalLink(d.credit||d.lic,d.page));if(d.credit&&d.lic){nodes.caption.append(document.createTextNode(' · '));nodes.caption.append(externalLink(d.lic,d.licenseURL||d.page));}}
