@@ -492,7 +492,7 @@ function updateDetailMetadata(s,nodes){
  if(nodes.imageKey!==imageKey){nodes.imageKey=imageKey;nodes.caption.replaceChildren();nodes.picture.replaceChildren();
  if(shown?.data){const d=shown.data;const im=document.createElement('img');im.src=d.thumb;im.alt=reference?dt('reference'):dt('exactImage');im.referrerPolicy='no-referrer';im.onerror=()=>{if(im.isConnected)nodes.picture.textContent=dt('noImage');};nodes.picture.append(im);nodes.caption.append(document.createTextNode((reference?dt('reference'):dt('exactImage'))+' · '));nodes.caption.append(externalLink(d.credit||d.lic,d.page));if(d.credit&&d.lic){nodes.caption.append(document.createTextNode(' · '));nodes.caption.append(externalLink(d.lic,d.licenseURL||d.page));}}
  else nodes.picture.textContent=shown?.pending||state.pending?dt('loading'):dt('noImage');}
- nodes.sources.replaceChildren(externalLink(infoText('catalog')+' (NORAD '+s.id+')','https://celestrak.org/SATCAT/search.php'));
+ nodes.sources.replaceChildren(externalLink(infoText('catalog')+' (NORAD '+s.id+')','https://celestrak.org/satcat/table-satcat.php?CATNR='+encodeURIComponent(s.id)));
  if(verified)nodes.sources.append(externalLink(dt('source')+': GSC',verified.source));if(data?.url)nodes.sources.append(externalLink(dt('source')+': Wikidata',data.url));
 }
 function renderDetail(now){
