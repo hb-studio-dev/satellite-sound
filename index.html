@@ -518,10 +518,6 @@ function wikiDetailFor(s,info,metadata){
  if(info){const result=await wikiSeriesExtract(info[0],loc);if(result)state.data={...result,series:true};}
  }finally{state.pending=false;}})();return state;
 }
-function wikiDescriptionNote(data){
- const series=data.series?infoText('series'):'';
- return series;
-}
 
 function commonsImage(file){
  if(!file)return null;if(imageCache.has(file))return imageCache.get(file);
@@ -545,7 +541,7 @@ function createDetail(s){
  const figure=document.createElement('figure');figure.className='sat-figure';const picture=document.createElement('div');picture.className='sat-picture';picture.textContent=dt('loading');const caption=document.createElement('figcaption');figure.append(picture,caption);
  const facts=document.createElement('dl');facts.className='sat-facts';const fields={};
  for(const k of ['purpose','affiliation','launch','orbit']){const row=document.createElement('div');row.className='sat-fact';const term=document.createElement('dt');term.textContent=dt(k)+'：';const val=document.createElement('dd');row.append(term,val);facts.append(row);fields[k]=val;}
- const note=document.createElement('div');note.className='sat-fact-note';note.textContent=dt('approximate');const factWrap=document.createElement('div');factWrap.append(facts,note);overview.append(figure,factWrap);
+ const factWrap=document.createElement('div');factWrap.append(facts);overview.append(figure,factWrap);
  const section=document.createElement('div');section.className='sat-info';const heading=document.createElement('b');heading.textContent=infoText('heading');const paragraph=document.createElement('p');const descNote=document.createElement('small');section.append(heading,paragraph,descNote);
  const live=document.createElement('div');live.className='sat-live';const altitude=document.createElement('div'),distance=document.createElement('div'),angles=document.createElement('div'),coords=document.createElement('div');live.append(altitude,distance,angles,coords);
  const sources=document.createElement('div');sources.className='sat-sources';box.replaceChildren(overview,section,live,sources);
@@ -577,9 +573,9 @@ function updateDetailMetadata(s,nodes){
  nodes.paragraph.textContent=normalizeSatelliteDescription((wiki?.data?.lang===wikiLocale(language)?wiki.data.text:'')||(info?describeSatellite(s):data?.description||infoText('unknown')));
  nodes.descNote.replaceChildren();
  if(wiki?.data){
- const d=wiki.data,note=wikiDescriptionNote(d);if(note)nodes.descNote.append(document.createTextNode(note+' · '));
+ const d=wiki.data;
  nodes.descNote.append(externalLink('Wikipedia ↗',d.url),document.createTextNode(' · '),externalLink('CC BY-SA 4.0','https://creativecommons.org/licenses/by-sa/4.0/'));
- }else{nodes.descNote.textContent=[info?infoText('series'):'',wiki?.pending||state.pending?dt('loading'):''].filter(Boolean).join(' · ');}
+ }else{nodes.descNote.textContent=wiki?.pending||state.pending?dt('loading'):'';}
  const imageKey=JSON.stringify([shown?.pending,shown?.data,reference,state.pending]);
  if(nodes.imageKey!==imageKey){nodes.imageKey=imageKey;nodes.caption.replaceChildren();nodes.picture.replaceChildren();
  if(shown?.data){const d=shown.data;const im=document.createElement('img');im.src=d.thumb;im.alt=reference?dt('reference'):dt('exactImage');im.referrerPolicy='no-referrer';im.onerror=()=>{if(im.isConnected)nodes.picture.textContent=dt('noImage');};nodes.picture.append(im);nodes.caption.append(document.createTextNode((reference?dt('reference'):dt('exactImage'))+' · '));nodes.caption.append(externalLink(d.credit||d.lic,d.page));if(d.credit&&d.lic){nodes.caption.append(document.createTextNode(' · '));nodes.caption.append(externalLink(d.lic,d.licenseURL||d.page));}}
