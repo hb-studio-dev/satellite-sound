@@ -334,14 +334,16 @@ function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!wi
   ctx.restore(); // End circular clipping before drawing other UI.
   drawRadarLabels(width,height,cx,cy,r);
   if(!records.length){ctx.fillStyle='#93a8bb';ctx.fillText(t('waiting'),cx,cy-18)}}
+let selectedRecord=null;
 function select(id){
   selected=id;
+  selectedRecord=records.find(rec=>rec.id===id)||null;
   $('detailPanel').hidden=false;
   $('layout').classList.add('detail-open');
   tick();draw();
 }
 function closeDetail(){
-  selected=null;detailNodes=null;detailKey='';
+  selected=null;selectedRecord=null;detailNodes=null;detailKey='';
   $('detailPanel').hidden=true;
   $('layout').classList.remove('detail-open');
   $('detail').replaceChildren();
@@ -494,15 +496,31 @@ function updateDetailMetadata(s,nodes){
  if(verified)nodes.sources.append(externalLink(dt('source')+': GSC',verified.source));if(data?.url)nodes.sources.append(externalLink(dt('source')+': Wikidata',data.url));
 }
 function renderDetail(now){
- const box=$('detail');if(!selected)return;const s=above.find(x=>x.id===selected)||positionsAt(now.getTime(),radarAngularMargin(9.5)).find(x=>x.id===selected);
- if(!s){if(detailKey!=='outside:'+language){box.textContent=t('outside');detailNodes=null;detailKey='outside:'+language;}return;}
+ if(!selected)return;
+ // Detail tracking is independent of the radar field of view.
+ const current=records.find(rec=>rec.id===selected);
+ if(current)selectedRecord=current;
+ const s=selectedRecord;if(!s)return;
  const key=s.id+'|'+language;if(detailKey!==key||!detailNodes){detailKey=key;detailNodes=createDetail(s);}
  updateDetailMetadata(s,detailNodes);
- const pos=satellite.propagate(s.satrec,now);if(!pos?.position||typeof pos.position!=='object')return;
- const geo=satellite.eciToGeodetic(pos.position,satellite.gstime(now));
+ // If the catalog no longer contains this satellite or its orbit cannot be
+ // calculated, keep the descriptive details rather than showing stale live data.
+ const labels=[['altitude','height'],['distance','range'],['angles','az'],['coords','subpoint']];
+ const unavailable=()=>{for(const [field,label] of labels)detailNodes[field].textContent=t(label)+'：'+dt('unknown');};
+ if(!current||!observer){unavailable();return;}
+ let geo,look;
+ try{
+   const pos=satellite.propagate(s.satrec,now);
+   if(!pos?.position||typeof pos.position!=='object'){unavailable();return;}
+   const gmst=satellite.gstime(now);
+   geo=satellite.eciToGeodetic(pos.position,gmst);
+   look=satellite.ecfToLookAngles(observer,satellite.eciToEcf(pos.position,gmst));
+   if(![geo.height,geo.latitude,geo.longitude,look.rangeSat,look.azimuth,look.elevation].every(Number.isFinite)){unavailable();return;}
+ }catch{unavailable();return;}
+ const az=(look.azimuth*DEG+360)%360,el=look.elevation*DEG;
  detailNodes.altitude.textContent=t('height')+'：'+geo.height.toLocaleString(numberLocale,{minimumFractionDigits:1,maximumFractionDigits:1})+' km';
- detailNodes.distance.textContent=t('range')+'：'+s.range.toLocaleString(numberLocale,{minimumFractionDigits:1,maximumFractionDigits:1})+' km';
- detailNodes.angles.textContent=t('az')+'：'+s.az.toFixed(1)+'° / '+t('el')+'：'+s.el.toFixed(1)+'°';
+ detailNodes.distance.textContent=t('range')+'：'+look.rangeSat.toLocaleString(numberLocale,{minimumFractionDigits:1,maximumFractionDigits:1})+' km';
+ detailNodes.angles.textContent=t('az')+'：'+az.toFixed(1)+'° / '+t('el')+'：'+el.toFixed(1)+'°';
  detailNodes.coords.textContent=t('subpoint')+'：'+t('lat')+' '+(geo.latitude*DEG).toFixed(3)+'° / '+t('lon')+' '+(geo.longitude*DEG).toFixed(3)+'°';
 }
 
