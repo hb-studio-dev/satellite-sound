@@ -132,9 +132,9 @@
       this.active=false;this.ready=false;this.busy=false;this.voices=new Map();this.blocked=new Map();this.retiring=new Set();
       this.buffers={long:[],short:[]};
       this.meters=new Map();this.meterSamples=new Float32Array(CFG.meterWindow);this.meterTime=null;
-      this.muteUntil=0;
+      this.muteUntil=0;this.startRequest=0;
       button.addEventListener('click',()=>this.toggle());
-      this.preload();
+      this.preloadPromise=this.preload();
     }
     report(message){this.status.textContent=message;this.status.hidden=!message;}
     async preload(){
@@ -166,27 +166,40 @@
             this.loading.querySelector('span').textContent='Loading audio… '+done+' / '+jobs.length;
           }
         }));
-        this.ready=true;this.button.disabled=false;this.loading.hidden=true;
+        this.ready=true;this.button.disabled=this.busy;this.loading.hidden=true;
       }catch(e){console.error(e);this.loading.hidden=true;this.report('Audio loading failed. Reload to retry.');}
     }
-    async toggle(){
-      if(this.busy||!this.ready)return;
+    // Listen can be clicked while decoding. Create/resume the context in the
+    // original click handler, before awaiting loading or changing documents.
+    async toggle({waitForPreload=false}={}){
+      if(this.busy||(!this.ready&&!waitForPreload))return;
+      if(this.active){this.stop();return;}
+      const request=++this.startRequest;
+      const current=()=>request===this.startRequest;
       this.busy=true;this.button.disabled=true;
       try {
-        if(this.active){this.stop();return;}
         if(!this.ctx){
           const Audio=window.AudioContext||window.webkitAudioContext;
           this.ctx=new Audio({sampleRate:48000});
-          if(this.ctx.sampleRate!==48000){await this.ctx.close();this.ctx=null;throw Error('48 kHz AudioContext required');}
-          this.setupGraph();
+          if(this.ctx.sampleRate!==48000){
+            const bad=this.ctx;this.ctx=null;await bad.close();
+            throw Error('48 kHz AudioContext required');
+          }
         }
+        // Invoke resume synchronously inside the trusted user gesture.
         await this.ctx.resume();
+        if(!current())return;
         if(this.ctx.state!=='running')throw Error('Audio playback not permitted');
+        if(!this.ready)await this.preloadPromise;
+        if(!current())return;
+        if(!this.ready)throw Error('Audio loading failed');
+        if(this.ctx.state!=='running')throw Error('Audio playback suspended');
+        if(!this.output)this.setupGraph();
         // Discard the previous session's residual reverb before unmuting.
         if(this.hasPlayed){
-          // Never unplug a reverb while its previous output is still audible.
-          while(this.ctx.currentTime<this.muteUntil&&this.ctx.state==='running')
+          while(current()&&this.ctx.currentTime<this.muteUntil&&this.ctx.state==='running')
             await new Promise(resolve=>setTimeout(resolve,20));
+          if(!current())return;
           if(this.ctx.state!=='running')throw Error('Audio playback suspended');
           this.resetReverb();
         }
@@ -195,8 +208,12 @@
         this.report('');
         ramp(this.output.gain,1,this.ctx.currentTime,this.ctx.currentTime+.08);
         this.tick();this.timer=setInterval(()=>{try{this.tick();}catch(e){console.error(e);this.stop();this.report('Sound processing failed. Try again.');}},CFG.updateMs);
-      }catch(e){console.error(e);this.stop();this.report('Sound Mode could not start. Try again.');}
-      finally{this.busy=false;this.button.disabled=false;}
+      }catch(e){if(current()){console.error(e);this.stop();this.report('Sound Mode could not start. Try again.');}}
+      finally{if(current()){this.busy=false;this.button.disabled=!this.ready;}}
+    }
+    cancelStart(){
+      // A history navigation is not a fresh Listen gesture.
+      ++this.startRequest;this.busy=false;this.stop();this.button.disabled=!this.ready;
     }
     setupGraph(){
       const c=this.ctx;

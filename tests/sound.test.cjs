@@ -139,3 +139,46 @@ test('stationary satellite markers expand and bloom like moving markers when sou
   assert.ok(markerAppearance(false,false,.05).bloomAlpha>0);
   assert.ok(markerAppearance(false,false,1).bloomRadius>markerAppearance(false,false,.5).bloomRadius);
 });
+
+test('Listen unlocks AudioContext in the click before waiting for preload',async()=>{
+  let resumeCalls=0,graphCalls=0,finish;
+  window.AudioContext=class {
+    constructor(){this.sampleRate=48000;this.state='suspended';this.currentTime=1;}
+    resume(){resumeCalls++;this.state='running';return Promise.resolve();}
+  };
+  const button={disabled:false,pressed:'false',setAttribute(k,v){if(k==='aria-pressed')this.pressed=v;}};
+  const s=Object.assign(Object.create(SatelliteSound.prototype),{
+    ready:false,active:false,busy:false,startRequest:0,button,
+    voices:new Map(),blocked:new Map(),retiring:new Set(),
+    preloadPromise:new Promise(resolve=>{finish=resolve;}),report(){},tick(){},
+    setupGraph(){graphCalls++;this.output=new Node();}
+  });
+  await s.toggle(); // a regular disabled Sound Mode must not auto-unlock
+  assert.equal(resumeCalls,0);
+  const starting=s.toggle({waitForPreload:true});
+  assert.equal(resumeCalls,1);
+  assert.equal(graphCalls,0);assert.equal(button.pressed,'false');
+  s.ready=true;finish();await starting;
+  assert.equal(graphCalls,1);assert.equal(s.active,true);assert.equal(button.pressed,'true');
+  s.cancelStart();assert.equal(s.active,false);assert.equal(button.pressed,'false');
+  delete window.AudioContext;
+});
+
+test('history navigation cancels a pending Listen activation',async()=>{
+  let finish;
+  window.AudioContext=class {
+    constructor(){this.sampleRate=48000;this.state='suspended';this.currentTime=1;}
+    resume(){this.state='running';return Promise.resolve();}
+  };
+  const button={disabled:false,pressed:'false',setAttribute(k,v){if(k==='aria-pressed')this.pressed=v;}};
+  const s=Object.assign(Object.create(SatelliteSound.prototype),{
+    ready:false,active:false,busy:false,startRequest:0,button,
+    voices:new Map(),blocked:new Map(),retiring:new Set(),
+    preloadPromise:new Promise(resolve=>{finish=resolve;}),report(){},tick(){},
+    setupGraph(){assert.fail('cancelled request must not start sound');}
+  });
+  const pending=s.toggle({waitForPreload:true});
+  await Promise.resolve();s.cancelStart();s.ready=true;finish();await pending;
+  assert.equal(s.active,false);assert.equal(button.pressed,'false');
+  delete window.AudioContext;
+});
