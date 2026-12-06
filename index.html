@@ -110,7 +110,7 @@ main .work-credit{padding:0 5px max(0px,env(safe-area-inset-bottom))}
 @media(max-width:600px){
   .sky-footer{grid-template-columns:minmax(0,1fr);row-gap:8px}
   .sky-footer .work-credit{grid-area:2/1}
-  .volume-fader{grid-area:1/1;width:min(65vw,310px)}
+  .volume-fader{grid-area:1/1;width:min(65vw,310px,calc(100vw - 152px))}
   .volume-fader[data-label-left] .volume-callout{left:auto;right:0;flex-direction:row-reverse}
   .volume-fader[data-label-left] .volume-callout svg{transform:scaleX(-1)}
 }
