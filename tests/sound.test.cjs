@@ -100,6 +100,33 @@ test('actual signal envelope has fast attack and very slow release',()=>{
   assert.ok(meterEnvelope(1,0,12)<.051);
 });
 
+test('master dB fader follows the playback fade, restores before start and reaches true silence',()=>{
+  const gain=()=>{
+    const node=new Node();
+    node.connect=target=>{node.next=target;return target;};
+    return node;
+  };
+  const audio={currentTime:2,destination:gain(),createGain:gain,createWaveShaper:gain,createConvolver:gain,
+    createDynamicsCompressor:()=>Object.assign(gain(),Object.fromEntries(
+      ['threshold','knee','ratio','attack','release'].map(key=>[key,new Param()])
+    ))};
+  const engine=Object.assign(Object.create(SatelliteSound.prototype),{ctx:audio});
+  engine.setVolumeDb(-12);
+  engine.setupGraph();
+  assert.equal(engine.output.gain.value,0);
+  assert.equal(engine.output.next,engine.volumeGain);
+  assert.equal(engine.volumeGain.next,audio.destination);
+  assert.equal(engine.volumeGain.gain.value,10**(-12/20));
+
+  const changes=[];
+  engine.volumeGain.gain.linearRampToValueAtTime=(value,end)=>changes.push([value,end]);
+  for(const [db,target] of [[-60,.001],[-12.5,10**(-12.5/20)],[-Infinity,0],[0,1]]){
+    engine.setVolumeDb(db);
+    assert.deepEqual(changes.at(-1),[target,2.025]);
+  }
+  assert.equal(engine.output.gain.value,0); // moving the fader must never unmute the transport
+});
+
 test('stationary satellites use short and short is limited to the display FOV',async()=>{
   ctx.currentTime=1;
   let sats=[

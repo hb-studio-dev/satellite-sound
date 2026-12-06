@@ -133,6 +133,7 @@
       this.buffers={long:[],short:[]};
       this.meters=new Map();this.meterSamples=new Float32Array(CFG.meterWindow);this.meterTime=null;
       this.muteUntil=0;this.startRequest=0;this.fadeInPending=false;
+      this.volumeLevel=1;
       button.addEventListener('click',()=>this.toggle());
       this.preloadPromise=this.preload();
     }
@@ -216,6 +217,16 @@
       // A history navigation is not a fresh Listen gesture.
       ++this.startRequest;this.busy=false;this.stop();this.button.disabled=!this.ready;
     }
+    setVolumeDb(db){
+      if(!Number.isFinite(db)&&db!==-Infinity)return;
+      const level=db===-Infinity?0:10**(Math.min(db,0)/20);
+      if(level===this.volumeLevel)return;
+      this.volumeLevel=level;
+      if(this.volumeGain){
+        const now=this.ctx.currentTime;
+        ramp(this.volumeGain.gain,this.volumeLevel,now,now+.025);
+      }
+    }
     setupGraph(){
       const c=this.ctx;
       this.mix=c.createGain();this.send=c.createGain();
@@ -227,7 +238,10 @@
       for(let i=0;i<curve.length;i++)curve[i]=clamp(2*i/(curve.length-1)-1,-limit,limit);
       ceiling.curve=curve;
       this.output=c.createGain();this.output.gain.value=0;
-      this.mix.connect(trim).connect(compressor).connect(ceiling).connect(this.output).connect(c.destination);
+      // The user fader and the session fade have independent gain automation.
+      this.volumeGain=c.createGain();this.volumeGain.gain.value=this.volumeLevel;
+      this.mix.connect(trim).connect(compressor).connect(ceiling).connect(this.output)
+        .connect(this.volumeGain).connect(c.destination);
     }
     resetReverb(){
       if(this.reverb){this.send.disconnect(this.reverb);this.reverb.disconnect();}

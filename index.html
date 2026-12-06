@@ -78,6 +78,53 @@ header{justify-content:space-between;align-items:center;padding:2px 5px}
 #landing .work-credit{grid-row:3;align-self:end;justify-self:start}
 main{grid-template-rows:auto minmax(0,1fr) auto}
 main .work-credit{padding:0 5px max(0px,env(safe-area-inset-bottom))}
+.sky-footer{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end}
+.sky-footer .work-credit{grid-area:1/1}
+.volume-fader{
+  --position:100%;--rail-top:33px;
+  grid-area:1/2;justify-self:center;position:relative;width:clamp(250px,27vw,352px);height:56px;
+  color:#b8cbd8;font-size:12px;font-variant-numeric:tabular-nums;
+}
+.volume-title{position:absolute;top:20px;left:0;color:inherit;font-size:12px;line-height:1}
+.volume-rail{
+  position:absolute;top:var(--rail-top);left:0;right:0;height:1px;pointer-events:none;
+  background:linear-gradient(to right,rgba(105,225,206,.8) var(--position),#294353 var(--position));
+}
+.volume-marker{position:absolute;left:var(--position);top:0}
+.volume-marker::before{
+  content:"";position:absolute;top:0;left:0;width:8px;height:8px;border-radius:50%;transform:translate(-50%,-50%);
+  background:var(--accent);box-shadow:0 0 8px 2px rgba(105,225,206,.28);
+}
+.volume-callout{position:absolute;left:0;bottom:0;height:22px;display:flex;gap:4px;align-items:flex-start;white-space:nowrap}
+.volume-callout svg{width:28px;height:22px;color:var(--accent);opacity:.8;flex:none}
+.volume-callout span{line-height:14px;transform:translateY(-6px)}
+.volume-scale{position:absolute;top:41px;left:0;right:0;display:flex;justify-content:space-between;pointer-events:none;color:var(--muted);font-size:10px;line-height:1.25}
+/* The native range supplies touch, keyboard and screen-reader interaction over the fine rail. */
+.volume-range{
+  position:absolute;z-index:1;top:calc(var(--rail-top) - 22px);left:-4px;width:calc(100% + 8px);height:44px;
+  margin:0;border:0;padding:0;opacity:0;background:transparent;appearance:none;-webkit-appearance:none;cursor:pointer;
+}
+.volume-range::-webkit-slider-thumb{-webkit-appearance:none;width:8px;height:8px;border:0}
+.volume-range::-moz-range-thumb{width:8px;height:8px;border:0}
+.volume-range:focus-visible ~ .volume-rail .volume-marker::before{outline:1px solid var(--ink);outline-offset:3px}
+@media(max-width:600px){
+  .sky-footer{grid-template-columns:minmax(0,1fr);row-gap:8px}
+  .sky-footer .work-credit{grid-area:2/1}
+  .volume-fader{grid-area:1/1;width:min(65vw,310px)}
+  .volume-fader[data-label-left] .volume-callout{left:auto;right:0;flex-direction:row-reverse}
+  .volume-fader[data-label-left] .volume-callout svg{transform:scaleX(-1)}
+}
+/* Tall phones already have space below S; keep the radar in its original position. */
+@media(max-width:600px) and (max-aspect-ratio:4/7) and (min-height:640px){
+  .sky-footer{display:block;position:relative}
+  .volume-fader{position:absolute;left:50%;bottom:calc(100% + 2dvh);transform:translateX(-50%)}
+}
+@media(forced-colors:active){
+  .volume-rail{forced-color-adjust:none;color:CanvasText;background:CanvasText}
+  .volume-marker::before{background:Highlight;box-shadow:none}
+  .volume-callout svg{color:CanvasText}
+  .volume-range:focus-visible ~ .volume-rail .volume-marker::before{outline-color:CanvasText}
+}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/satellite.js/6.0.1/satellite.min.js"></script>
 </head>
@@ -105,11 +152,22 @@ Field of view is the full angle centered on the zenith.
 Satellites in view may not be visible to the naked eye.
 Observer coordinates are not sent to the orbital data provider.
 -->
+<div class="sky-footer">
+  <div class="volume-fader" id="volumeFader">
+    <label class="volume-title" for="masterVolume">Volume</label>
+    <input id="masterVolume" class="volume-range" type="range" min="-60.5" max="0" step="0.5" value="0" aria-valuetext="0.0 dB">
+    <span class="volume-rail" aria-hidden="true"><span class="volume-marker"><span class="volume-callout">
+      <svg viewBox="0 0 28 22" aria-hidden="true"><path d="M3 19.5 L17 1 H28" fill="none" stroke="currentColor"/></svg>
+      <span id="volumeReading">0.0 dB</span>
+    </span></span></span>
+    <span class="volume-scale" aria-hidden="true"><span>−∞</span><span>0 dB</span></span>
+  </div>
 <div class="work-credit"><div>An audiovisual work by HB Studio.</div><div>© 2026 HB Studio.</div></div>
+</div>
 </main>
 <div id="audioLoading" role="status" aria-live="polite"><div><span>Loading audio…</span><progress id="audioProgress" value="0" max="44"></progress></div></div>
 <script src="./compass.js"></script>
-<script src="./sound.js"></script>
+<script src="./sound.js?v=master-volume-1"></script>
 <dialog id="satLightbox" aria-label="Satellite image">
 <button id="closeSatLightbox" type="button" aria-label="閉じる" autofocus>×</button>
 <figure><img id="satLightboxImage" alt="" referrerpolicy="no-referrer"><figcaption id="satLightboxCaption"></figcaption></figure>
@@ -831,6 +889,36 @@ const sound=new SatelliteSound({
   orbit:orbitType,heading:()=>compass.heading(),displayFov:()=>fov,
   button:$('soundMode'),loading:$('audioLoading'),status:$('soundStatus'),progress:$('audioProgress')
 });
+function setupVolumeFader(){
+  const fader=$('volumeFader'),slider=$('masterVolume'),reading=$('volumeReading');
+  const key='satellite-sound-volume-db';
+  // One extra detent below −60 dB represents a true mute.
+  const muteStop=Number(slider.min),maximum=Number(slider.max);
+  try{
+    const saved=localStorage.getItem(key);
+    if(saved==='mute')slider.value=slider.min;
+    else if(saved!==null&&saved.trim()!==''&&Number(saved)>=muteStop+Number(slider.step)&&Number(saved)<=maximum){
+      slider.value=String(Number(saved));
+    }
+  }catch{}
+  function update(){
+    const db=slider.valueAsNumber,muted=db===muteStop;
+    const text=muted?'−∞ dB':db.toFixed(1).replace('-','−')+' dB';
+    const fraction=(db-muteStop)/(maximum-muteStop);
+    fader.style.setProperty('--position',(fraction*100)+'%');
+    fader.toggleAttribute('data-label-left',fraction>.90);
+    reading.textContent=text;
+    slider.setAttribute('aria-valuetext',text);
+    sound.setVolumeDb(muted?-Infinity:db);
+  }
+  update();
+  slider.addEventListener('input',update);
+  slider.addEventListener('change',()=>{
+    update();
+    try{localStorage.setItem(key,slider.valueAsNumber===muteStop?'mute':slider.value);}catch{}
+  });
+}
+setupVolumeFader();
 // A URL change is a view transition, not a new document navigation.
 const isRadarUrl=()=>new URLSearchParams(location.search).get('view')==='sky';
 let radarStarted=false;

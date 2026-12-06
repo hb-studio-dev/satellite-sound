@@ -15,6 +15,7 @@ function mock(url){
     $:id=>id==='listenButton'?button:{open:false},
     sound:{toggle(options){assert.equal(options.waitForPreload,true);listenCalls++;},cancelStart(){cancelCalls++;}},
     compass:{enabled:false,pending:false},selected:null,init(){initCalls++;},draw(){},
+    requestCurrentLocation(){},stopCurrentLocation(){},
     window:{addEventListener(name,fn){events[name]=fn;}},
   };
   vm.runInNewContext(route,scope);
