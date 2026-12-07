@@ -35,8 +35,8 @@
       "audioEdge": 1
     },
     "repeatIntervalRatio": {
-      "min": 0.85,
-      "max": 0.95
+      "min": 0.7,
+      "max": 0.9
     }
   },
   "master": {
