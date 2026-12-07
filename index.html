@@ -126,7 +126,7 @@ main .work-credit{padding:0 5px max(0px,env(safe-area-inset-bottom))}
   .volume-range:focus-visible ~ .volume-rail .volume-marker::before{outline-color:CanvasText}
 }
 </style>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/satellite.js/6.0.1/satellite.min.js"></script>
+<script src="./vendor/satellite.min.js"></script>
 </head>
 <body>
 <section id="landing" aria-labelledby="landingTitle">
@@ -168,6 +168,8 @@ Observer coordinates are not sent to the orbital data provider.
 <div id="audioLoading" role="status" aria-live="polite"><div><span>Loading audio…</span><progress id="audioProgress" value="0" max="44"></progress></div></div>
 <script src="./compass.js"></script>
 <script src="./sound.js?v=master-volume-1"></script>
+<script src="./background-dsp.js"></script>
+<script src="./background-sound.js"></script>
 <dialog id="satLightbox" aria-label="Satellite image">
 <button id="closeSatLightbox" type="button" aria-label="閉じる" autofocus>×</button>
 <figure><img id="satLightboxImage" alt="" referrerpolicy="no-referrer"><figcaption id="satLightboxCaption"></figcaption></figure>
@@ -879,7 +881,8 @@ $('language').onchange=()=>{
   showStatus();
   tick();draw();
 };
-const sound=new SatelliteSound({
+const sound=new (new URLSearchParams(location.search).get("engine")==="legacy"?SatelliteSound:SatelliteBackgroundSound)({
+  getRecords:()=>records,getObserver:()=>observer,
   positions:()=> {
     const ms=Date.now();
     if(!observer||!records.length||!window.satellite)return [];
