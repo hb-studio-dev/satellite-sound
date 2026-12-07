@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SATELLITONE — Soundscape from Orbiting Satellites</title>
-<script>document.documentElement.dataset.view=new URLSearchParams(location.search).get('view')==='sky'?'sky':'landing';</script>
+<script>document.documentElement.dataset.view=new URLSearchParams(location.search).get('view')==='sky'?'loading':'landing';</script>
 <style>
 :root{color-scheme:dark;--bg:#101a26;--panel:#101a26;--line:#263747;--muted:#93a8bb;--ink:#e4eef7;--accent:#69e1ce}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui,sans-serif}main{width:100%;margin:auto;padding:clamp(14px,3vw,36px)}header{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:24px}.eyebrow{font-size:11px;letter-spacing:.24em;color:var(--accent);text-transform:uppercase}h1{font-size:clamp(24px,4vw,38px);line-height:1.15;margin:6px 0;letter-spacing:-.04em}p{margin:0;color:var(--muted)}.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:0 0 14px}label{display:grid;gap:4px;color:var(--muted);font-size:12px}input,button,.file{border:1px solid var(--line);background:#152231;color:var(--ink);border-radius:7px;padding:9px 12px;font:inherit}input[type=number]{width:125px}button,.file{cursor:pointer}button:hover,.file:hover{border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}button.primary{background:#173d3b;color:#9ef8e8;border-color:#307368}.file{display:block;font-size:14px}.file input{display:none}.status{padding:11px 14px;border:1px solid var(--line);border-radius:8px;color:var(--muted);margin-bottom:16px;overflow-wrap:anywhere}.status.error{color:#ffc0a5;border-color:#724c3e}.layout{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}.panel{min-width:0;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:18px}.panel h2{font-size:15px;margin:0 0 10px;letter-spacing:.04em}canvas{width:100%;height:clamp(260px,65vh,1200px);height:clamp(260px,65dvh,1200px);display:block;touch-action:manipulation;cursor:default}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;background:#69e1ce}.dot.star{background:#9aaaff}.dot.iss{background:#ffce74}.dot.dim{opacity:.25}.detail{min-width:0;overflow-wrap:anywhere}.detail b{color:var(--accent)}footer{margin-top:16px;color:var(--muted);font-size:11px}a{color:var(--accent)}@media(max-width:420px){.panel{padding:10px}input[type=number]{width:95px}}
 .header-tools{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.header-tools select{border:1px solid var(--line);background:#152231;color:var(--ink);border-radius:7px;padding:7px 10px;font:inherit;max-width:100%}
@@ -169,7 +169,7 @@ Observer coordinates are not sent to the orbital data provider.
 <div class="work-credit"><div>An audiovisual work by HB Studio.</div><div>© 2026 HB Studio.</div></div>
 </div>
 </main>
-<div id="audioLoading" role="status" aria-live="polite"><div><span>Loading audio…</span><progress id="audioProgress" value="0" max="44"></progress></div></div>
+<div id="audioLoading" role="status" aria-live="polite"><div><span>Loading audio…</span><progress id="audioProgress" max="44"></progress></div></div>
 <script src="./compass.js"></script>
 <script src="./background-dsp.js?v=remap-1"></script>
 <dialog id="satLightbox" aria-label="Satellite image">
@@ -192,6 +192,11 @@ try{
   button.textContent='Configuration error';button.title=message;
   for(const id of ['radarError','configError']){
     const el=document.getElementById(id);el.textContent=message;el.hidden=false;
+  }
+  // Configuration failures must not leave a direct visitor on a permanent loader.
+  if(document.documentElement.dataset.view==='loading'){
+    document.getElementById('audioLoading').hidden=true;
+    document.documentElement.dataset.view='sky';
   }
   throw error;
 }
@@ -958,11 +963,11 @@ function setupVolumeFader(){
 setupVolumeFader();
 // A URL change is a view transition, not a new document navigation.
 const isRadarUrl=()=>new URLSearchParams(location.search).get('view')==='sky';
-let radarStarted=false;
+let radarInitPromise=null;
 function startRadar(){
   requestCurrentLocation();
-  if(radarStarted)return;
-  radarStarted=true;init();
+  if(!radarInitPromise)radarInitPromise=init();
+  return radarInitPromise;
 }
 function showView(radar){
   document.documentElement.dataset.view=radar?'sky':'landing';
@@ -975,6 +980,17 @@ function showView(radar){
   }
 }
 let entranceRequest=0;
+async function enterSkyWithoutSound(){
+  const request=++entranceRequest;
+  document.documentElement.dataset.view='loading';
+  // A direct URL must not unlock or start audio without a user gesture.
+  // Wait for the normal preload and initial orbital-data load, not for GPS permission.
+  try{
+    await Promise.allSettled([sound.preloadPromise,startRadar()]);
+  }finally{
+    if(request===entranceRequest&&isRadarUrl())showView(true);
+  }
+}
 $('listenButton').addEventListener('click',async()=>{
   if(document.documentElement.dataset.view!=='landing')return;
   const request=++entranceRequest;
@@ -999,7 +1015,8 @@ $('listenButton').addEventListener('click',async()=>{
 window.addEventListener('popstate',()=>{
   ++entranceRequest;
   sound.cancelStart();
-  showView(isRadarUrl());
+  if(isRadarUrl())enterSkyWithoutSound();
+  else showView(false);
 });
 // Release GPS when leaving the document; resume after a back/forward cache restore.
 window.addEventListener('pagehide',stopCurrentLocation);
@@ -1007,5 +1024,6 @@ window.addEventListener('pageshow',e=>{
   if(e.persisted&&isRadarUrl())requestCurrentLocation();
 });
 $('listenButton').disabled=false;
-showView(isRadarUrl());
+if(isRadarUrl())enterSkyWithoutSound();
+else showView(false);
 </script></body></html>
