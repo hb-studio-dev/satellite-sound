@@ -19,24 +19,33 @@
       if(inv)for(let i=0;i<n;i++){re[i]/=n;im[i]/=n;}
     }
   }
-  // Shuffle within each sound class, without duplicates or unchanged assignments
-  // whenever the pool contains at least two distinct assets.
+  function shuffle(pool){
+    for(let i=pool.length-1;i>0;i--){
+      const j=Math.floor(Math.random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]];
+    }
+    return pool;
+  }
+  // Maximize the difference from the immediately previous mapping within each
+  // sound class. Reuse old assets only to fill any shortage of unused assets.
   function remapAssignments(voices,assets){
     const result=new Map();
     for(const kind of ['long','short']){
       const group=voices.filter(v=>v.kind===kind);
       const pool=Array.from(new Map(assets[kind].map(a=>[a.url,a])).values());
       if(!group.length||pool.length<group.length)continue;
-      for(let i=pool.length-1;i>0;i--){
-        const j=Math.floor(Math.random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]];
-      }
+      const previous=new Set(group.map(v=>v.asset.url));
+      const fresh=shuffle(pool.filter(a=>!previous.has(a.url)));
+      const used=shuffle(pool.filter(a=>previous.has(a.url)));
+      const selected=shuffle(fresh.slice(0,group.length).concat(used.slice(0,Math.max(0,group.length-fresh.length))));
+      // Avoid assigning a reused asset to its previous voice, without changing
+      // the selected set or introducing duplicates.
       for(let i=0;i<group.length;i++){
-        if(pool.length>1&&pool[i].url===group[i].asset.url){
-          const j=(i+1+Math.floor(Math.random()*(pool.length-1)))%pool.length;
-          [pool[i],pool[j]]=[pool[j],pool[i]];
+        if(selected.length>1&&selected[i].url===group[i].asset.url){
+          const j=(i+1+Math.floor(Math.random()*(selected.length-1)))%selected.length;
+          [selected[i],selected[j]]=[selected[j],selected[i]];
         }
       }
-      for(let i=0;i<group.length;i++)result.set(group[i].id,pool[i]);
+      for(let i=0;i<group.length;i++)result.set(group[i].id,selected[i]);
     }
     return result;
   }

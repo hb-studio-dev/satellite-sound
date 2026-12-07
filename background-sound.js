@@ -78,7 +78,7 @@
       return bank;
     }
     async setupBackground(){
-      await this.ctx.audioWorklet.addModule('./background-processor.js?v=config-1');
+      await this.ctx.audioWorklet.addModule('./background-processor.js?v=remap-2');
       const bank=await this.buildBank(this.ctx.sampleRate);
       const node=new AudioWorkletNode(this.ctx,'satellite-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2],processorOptions:{config:CFG}});
       this.worklet=node;

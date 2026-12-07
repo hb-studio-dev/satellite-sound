@@ -61,7 +61,7 @@ test('autonomous real catalog propagation, new sources and stereo output while h
   }finally{Date.now=old;}
 });
 
-test('remap assignments are unique and change every possible voice',()=>{
+test('remap assignments maximize unused assets, remain unique and change every possible voice',()=>{
   const {remapAssignments}=SatelliteDSP;
   for(let size=1;size<=8;size++)for(let count=1;count<=size;count++)for(let run=0;run<50;run++){
     const assets={long:Array.from({length:size},(_,i)=>({url:'L'+i})),short:Array.from({length:size},(_,i)=>({url:'S'+i}))};
@@ -69,6 +69,11 @@ test('remap assignments are unique and change every possible voice',()=>{
     const next=remapAssignments(voices,assets);
     assert.equal(next.size,voices.length);
     assert.equal(new Set(Array.from(next.values(),a=>a.url)).size,voices.length);
+    for(const kind of ['long','short']){
+      const group=voices.filter(v=>v.kind===kind),previous=new Set(group.map(v=>v.asset.url));
+      const reused=group.filter(v=>previous.has(next.get(v.id).url)).length;
+      assert.equal(reused,Math.max(0,2*count-size));
+    }
     for(const v of voices){assert.ok(assets[v.kind].includes(next.get(v.id)));if(size>1)assert.notEqual(next.get(v.id).url,v.asset.url);}
   }
 });
@@ -90,7 +95,7 @@ test('worklet remaps active voices without replacing the graph, catalog or decod
   render(200);
   assert.equal(p.remap,null);assert.equal(p.messages.filter(m=>m.type==='remap-done').length,1);
   assert.equal(p.assets,assets);assert.equal(p.bank,bank);assert.equal(p.records,records);
-  for(const [id,v] of p.voices){assert.equal(v,previous.get(id));assert.notEqual(v.asset.url,urls.get(id));}
+  for(const [id,v] of p.voices){assert.equal(v,previous.get(id));assert.ok(!new Set(urls.values()).has(v.asset.url));}
   assert.equal(p.running,true);
   send(p,{type:'remap'});send(p,{type:'stop'});assert.equal(p.remap,null);render(1);
   assert.ok(out.flat().every(ch=>ch.every(x=>x===0)));

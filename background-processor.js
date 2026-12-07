@@ -1,5 +1,5 @@
 import './vendor/satellite.min.js';
-import './background-dsp.js?v=remap-1';
+import './background-dsp.js?v=remap-2';
 import './sound-config.js?v=config-1';
 const sat=globalThis.satellite;
 const {FFT,BLOCK:B,AZ_STEP,R_STEPS,fftSize,remapAssignments}=globalThis.SatelliteDSP;

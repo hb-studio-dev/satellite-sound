@@ -172,7 +172,7 @@ Observer coordinates are not sent to the orbital data provider.
 </main>
 <div id="audioLoading" role="status" aria-live="polite"><div><span>Loading audio…</span><progress id="audioProgress" max="44"></progress></div></div>
 <script src="./compass.js"></script>
-<script src="./background-dsp.js?v=remap-1"></script>
+<script src="./background-dsp.js?v=remap-2"></script>
 <dialog id="satLightbox" aria-label="Satellite image">
 <button id="closeSatLightbox" type="button" aria-label="閉じる" autofocus>×</button>
 <figure><img id="satLightboxImage" alt="" referrerpolicy="no-referrer"><figcaption id="satLightboxCaption"></figcaption></figure>
@@ -185,7 +185,7 @@ try{
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
   await import('./sound.js?v=master-meter-1');
-  await import('./background-sound.js?v=config-1');
+  await import('./background-sound.js?v=remap-2');
 }catch(error){
   console.error(error);
   const message='Configuration error: '+error.message;
