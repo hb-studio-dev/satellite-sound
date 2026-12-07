@@ -14,7 +14,7 @@ function mock(url){
     document:{documentElement:{dataset}},history:{pushState(a,b,url){href=url.href;}},
     $:id=>id==='listenButton'?button:{open:false},
     sound:{toggle(options){assert.equal(options.waitForPreload,true);listenCalls++;},cancelStart(){cancelCalls++;}},
-    compass:{enabled:false,pending:false},selected:null,init(){initCalls++;},draw(){},
+    compass:{enabled:false,pending:false},selected:null,async init(){initCalls++;},draw(){},
     requestCurrentLocation(){},stopCurrentLocation(){},
     window:{addEventListener(name,fn){events[name]=fn;}},
   };
@@ -33,11 +33,30 @@ test('landing has no autoplay or geolocation and Listen opens the radar once',as
   app.setUrl('https://example.com/satellite-sound/');app.events.popstate();
   assert.equal(app.dataset.view,'landing');
   app.setUrl('https://example.com/satellite-sound/?view=sky');app.events.popstate();
+  assert.equal(app.dataset.view,'loading');
+  await new Promise(setImmediate);
   assert.equal(app.dataset.view,'sky');assert.equal(app.counts().initCalls,1);
   assert.equal(app.counts().listenCalls,1); // forward does not unlock sound
 });
-test('direct radar URL initializes with sound off',()=>{
+test('direct radar URL finishes loading with sound off',async()=>{
   const app=mock('https://example.com/satellite-sound/?view=sky');
+  assert.equal(app.dataset.view,'loading');
+  await new Promise(setImmediate);
   assert.equal(app.dataset.view,'sky');assert.equal(app.counts().initCalls,1);
   assert.equal(app.counts().listenCalls,0);
+});
+
+test('only visible radar frames update the volume marker',()=>{
+  const animate=html.match(/function animate\(timeMs\)\{[\s\S]*?\n\}/)[0];
+  const doc={hidden:false,documentElement:{dataset:{view:'landing'}}};
+  const frames=[];
+  const scope={observer:null,document:doc,draw(){},updateRadarCursor(){},requestAnimationFrame(){},
+    drawVolumeMarker:time=>frames.push(time)};
+  vm.runInNewContext(animate,scope);
+  scope.animate(10);
+  doc.documentElement.dataset.view='loading';scope.animate(20);
+  doc.documentElement.dataset.view='sky';scope.animate(30);
+  doc.hidden=true;scope.animate(40);
+  doc.hidden=false;scope.animate(50);
+  assert.deepEqual(frames,[30,50]);
 });

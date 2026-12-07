@@ -104,10 +104,12 @@ test('actual signal envelope has fast attack and very slow release',()=>{
 test('master dB fader follows the playback fade, restores before start and reaches true silence',()=>{
   const gain=()=>{
     const node=new Node();
-    node.connect=target=>{node.next=target;return target;};
+    node.connections=[];
+    node.connect=(target,channel=0)=>{node.connections.push({target,channel});return target;};
     return node;
   };
   const audio={currentTime:2,destination:gain(),createGain:gain,createWaveShaper:gain,createConvolver:gain,
+    createChannelSplitter:count=>{assert.equal(count,2);return gain();},createAnalyser:gain,
     createDynamicsCompressor:()=>Object.assign(gain(),Object.fromEntries(
       ['threshold','knee','ratio','attack','release'].map(key=>[key,new Param()])
     ))};
@@ -115,8 +117,16 @@ test('master dB fader follows the playback fade, restores before start and reach
   engine.setVolumeDb(-12);
   engine.setupGraph();
   assert.equal(engine.output.gain.value,0);
-  assert.equal(engine.output.next,engine.volumeGain);
-  assert.equal(engine.volumeGain.next,audio.destination);
+  assert.equal(engine.output.connections[0].target,engine.volumeGain);
+  const [speakers,split]=engine.volumeGain.connections;
+  assert.equal(speakers.target,audio.destination);
+  assert.equal(split.target.connections.length,2);
+  for(const [channel,analyser] of engine.masterAnalysers.entries()){
+    assert.equal(split.target.connections[channel].target,analyser);
+    assert.equal(split.target.connections[channel].channel,channel);
+    assert.equal(analyser.fftSize,2048);
+    assert.equal(analyser.connections.length,0);
+  }
   assert.equal(engine.volumeGain.gain.value,10**(-12/20));
 
   const changes=[];
@@ -126,6 +136,28 @@ test('master dB fader follows the playback fade, restores before start and reach
     assert.deepEqual(changes.at(-1),[target,2.025]);
   }
   assert.equal(engine.output.gain.value,0); // moving the fader must never unmute the transport
+});
+
+test('fader marker measures the louder ear, follows the satellite envelope and rests on mute or stop',()=>{
+  const left=new Node(),right=new Node();
+  left.sample=0;right.sample=.1;
+  const engine=Object.assign(Object.create(SatelliteSound.prototype),{
+    active:true,ctx:{state:'running'},volumeLevel:1,masterMeter:0,masterMeterTime:null,
+    masterAnalysers:[left,right],meterSamples:new Float32Array(2048)
+  });
+  const first=engine.masterMarkerLevel(0),loud=engine.masterMarkerLevel(1000);
+  assert.ok(first>0&&first<loud);
+  assert.ok(Math.abs(loud-2/3)<1e-6); // −20 dBFS on the right alone
+  left.sample=-right.sample;
+  assert.ok(Math.abs(engine.masterMarkerLevel(1100)-loud)<1e-6);
+  left.sample=right.sample=0;
+  assert.ok(Math.abs(engine.masterMarkerLevel(2100)-loud*Math.exp(-1/4))<1e-6);
+  engine.volumeLevel=0;
+  assert.equal(engine.masterMarkerLevel(2200),0);
+  left.sample=.01;engine.volumeLevel=1;
+  assert.ok(engine.masterMarkerLevel(2300)>0);
+  engine.ctx.state='suspended';assert.equal(engine.masterMarkerLevel(2400),0);
+  engine.ctx.state='running';engine.active=false;assert.equal(engine.masterMarkerLevel(2500),0);
 });
 
 test('stationary satellites use short and short is limited to the display FOV',async()=>{

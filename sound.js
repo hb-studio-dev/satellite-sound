@@ -105,7 +105,7 @@
       this.buffers={long:[],short:[]};
       this.meters=new Map();this.meterSamples=new Float32Array(CFG.meterWindow);this.meterTime=null;
       this.muteUntil=0;this.startRequest=0;this.fadeInPending=false;
-      this.volumeLevel=1;
+      this.volumeLevel=1;this.masterMeter=0;this.masterMeterTime=null;
       button.addEventListener('click',()=>this.toggle());
       this.preloadPromise=this.preload();
     }
@@ -229,6 +229,14 @@
       this.volumeGain=c.createGain();this.volumeGain.gain.value=this.volumeLevel;
       this.mix.connect(trim).connect(compressor).connect(ceiling).connect(this.output)
         .connect(this.volumeGain).connect(c.destination);
+      // Tap the final stereo signal without adding a second path to the speakers.
+      const channels=this.volumeGain.connect(c.createChannelSplitter(2));
+      this.masterAnalysers=[0,1].map(channel=>{
+        const analyser=c.createAnalyser();
+        analyser.fftSize=CFG.meterWindow;
+        channels.connect(analyser,channel);
+        return analyser;
+      });
     }
     resetReverb(){
       if(this.reverb){this.send.disconnect(this.reverb);this.reverb.disconnect();}
@@ -311,6 +319,22 @@
       }
     }
     markerLevel(id){return this.meters.get(id)||0;}
+    masterMarkerLevel(timeMs){
+      if(!this.active||this.volumeLevel===0||this.ctx?.state!=='running'){
+        this.masterMeter=0;this.masterMeterTime=null;
+        return 0;
+      }
+      const dt=this.masterMeterTime===null?1/60:(timeMs-this.masterMeterTime)/1000;
+      this.masterMeterTime=timeMs;
+      // Measure each ear separately so opposite-phase stereo cannot cancel the light.
+      let target=0;
+      for(const analyser of this.masterAnalysers){
+        analyser.getFloatTimeDomainData(this.meterSamples);
+        target=Math.max(target,meterDbLevel(this.meterSamples));
+      }
+      this.masterMeter=meterEnvelope(this.masterMeter,target,dt);
+      return this.masterMeter;
+    }
     schedule(v,now){
       const c=this.ctx,buffer=v.asset.buffer,d=buffer.duration;
       if(v.next<now-.10)v.next=now+.015; // never replay a backlog after a suspended/background tab

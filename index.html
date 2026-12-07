@@ -86,7 +86,7 @@ main .work-credit{padding:0 5px max(0px,env(safe-area-inset-bottom))}
 .sky-footer .work-credit{grid-area:1/1}
 .volume-fader{
   --position:100%;--rail-top:33px;
-  grid-area:1/2;justify-self:center;position:relative;width:clamp(250px,27vw,352px);height:56px;
+  grid-area:1/2;justify-self:center;position:relative;width:clamp(250px,27vw,352px);height:60px;
   color:#b8cbd8;font-size:12px;font-variant-numeric:tabular-nums;
 }
 .volume-title{position:absolute;top:20px;left:0;color:inherit;font-size:12px;line-height:1}
@@ -96,13 +96,14 @@ main .work-credit{padding:0 5px max(0px,env(safe-area-inset-bottom))}
 }
 .volume-marker{position:absolute;left:var(--position);top:0}
 .volume-marker::before{
-  content:"";position:absolute;top:0;left:0;width:8px;height:8px;border-radius:50%;transform:translate(-50%,-50%);
-  background:var(--accent);box-shadow:0 0 8px 2px rgba(105,225,206,.28);
+  content:"";position:absolute;top:0;left:0;width:var(--point-size,8px);height:var(--point-size,8px);
+  border-radius:50%;transform:translate(-50%,-50%);background:var(--accent);
+  box-shadow:0 0 var(--bloom-blur,8px) 2px rgba(105,225,206,var(--bloom-opacity,.28));
 }
 .volume-callout{position:absolute;left:0;bottom:0;height:22px;display:flex;gap:4px;align-items:flex-start;white-space:nowrap}
 .volume-callout svg{width:28px;height:22px;color:var(--accent);opacity:.8;flex:none}
 .volume-callout span{line-height:14px;transform:translateY(-6px)}
-.volume-scale{position:absolute;top:41px;left:0;right:0;display:flex;justify-content:space-between;pointer-events:none;color:var(--muted);font-size:10px;line-height:1.25}
+.volume-scale{position:absolute;top:47px;left:0;right:0;display:flex;justify-content:space-between;pointer-events:none;color:var(--muted);font-size:10px;line-height:1.25}
 /* The native range supplies touch, keyboard and screen-reader interaction over the fine rail. */
 .volume-range{
   position:absolute;z-index:1;top:calc(var(--rail-top) - 22px);left:-4px;width:calc(100% + 8px);height:44px;
@@ -183,7 +184,7 @@ try{
   const response=await fetch('./config.json',{cache:'no-cache'});
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
-  await import('./sound.js?v=config-1');
+  await import('./sound.js?v=master-meter-1');
   await import('./background-sound.js?v=config-1');
 }catch(error){
   console.error(error);
@@ -881,10 +882,12 @@ canvas.addEventListener('click',e=>{
 new ResizeObserver(draw).observe(canvas);
 // Render on every display frame. Refresh the prediction pair whenever the
 // wall clock crosses a sample boundary, including after a background tab resumes.
-function animate(){
+function animate(timeMs){
   const ms=Date.now();
   if(observer&&window.satellite&&records.length&&sampleStart?.ms!==Math.floor(ms/SAMPLE_MS)*SAMPLE_MS)tick();
-  draw();updateRadarCursor();requestAnimationFrame(animate);
+  draw();updateRadarCursor();
+  if(!document.hidden&&document.documentElement.dataset.view==='sky')drawVolumeMarker(timeMs);
+  requestAnimationFrame(animate);
 }
 async function init(){
   tick();requestAnimationFrame(animate);
@@ -931,6 +934,22 @@ remapButton.addEventListener('click',async()=>{
   finally{remapPending=false;updateRemapButton();}
 });
 updateRemapButton();
+const volumeMarker=document.querySelector('.volume-marker');
+const reduceVolumeMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
+const restingMarker=SatelliteSoundMath.markerAppearance(true,false,0);
+let paintedVolumeLevel=0;
+function drawVolumeMarker(timeMs){
+  const level=reduceVolumeMotion.matches?0:Math.round(sound.masterMarkerLevel(timeMs)*256)/256;
+  if(level===paintedVolumeLevel)return;
+  paintedVolumeLevel=level;
+  const {radius,bloomRadius,bloomAlpha}=SatelliteSoundMath.markerAppearance(true,false,level);
+  // Keep the same response as the satellites, scaled to clear the dB labels.
+  const diameter=8+1.3*(radius-restingMarker.radius);
+  const blur=8+.75*(bloomRadius-restingMarker.bloomRadius);
+  volumeMarker.style.setProperty('--point-size',diameter.toFixed(2)+'px');
+  volumeMarker.style.setProperty('--bloom-blur',blur.toFixed(2)+'px');
+  volumeMarker.style.setProperty('--bloom-opacity',(bloomAlpha*.8).toFixed(3));
+}
 function setupVolumeFader(){
   const fader=$('volumeFader'),slider=$('masterVolume'),reading=$('volumeReading');
   const key='satellite-sound-volume-db';
