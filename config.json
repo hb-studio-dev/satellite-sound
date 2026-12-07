@@ -1,0 +1,46 @@
+{
+  "view": {
+    "displayFovDeg": 40,
+    "audioFovDeg": 65
+  },
+  "reverb": {
+    "irPath": "./audio/st-marys-phase2.flac"
+  },
+  "short": {
+    "volume": {
+      "center": 1,
+      "displayEdge": 0.7
+    },
+    "reverb": {
+      "min": 0.15,
+      "max": 0.3,
+      "minAltitudeKm": 2000,
+      "maxAltitudeKm": 30000
+    },
+    "repeatGapSeconds": {
+      "min": 5,
+      "max": 10
+    }
+  },
+  "long": {
+    "volume": {
+      "center": 1,
+      "displayEdge": 0.25,
+      "audioEdge": 0
+    },
+    "reverb": {
+      "center": 0,
+      "deadZoneRatio": 0.1,
+      "displayEdge": 0.5,
+      "audioEdge": 1
+    },
+    "repeatIntervalRatio": {
+      "min": 0.85,
+      "max": 0.95
+    }
+  },
+  "master": {
+    "gain": 0.1,
+    "fadeInSeconds": 3
+  }
+}

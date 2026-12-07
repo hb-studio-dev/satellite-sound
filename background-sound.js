@@ -3,6 +3,7 @@
 (() => {
   'use strict';
   const Base=window.SatelliteSound;
+  const CFG=window.SatelliteSoundConfig;
   const {FFT,AZ_STEP,R_STEPS,fftSize}=window.SatelliteDSP;
   const {makeHrtf}=window.SatelliteSoundMath;
   const pause=()=>new Promise(r=>setTimeout(r,0));
@@ -47,7 +48,7 @@
         const decoder=new Offline(2,1,48000);
         const [manifest,hrtf,ir]=await Promise.all([
           file('./audio/manifest.json').then(r=>r.json()),file('./audio/ku100.json').then(r=>r.json()),
-          file('./audio/st-marys-phase2.flac').then(r=>r.arrayBuffer()).then(b=>decoder.decodeAudioData(b))
+          file(CFG.irPath).then(r=>r.arrayBuffer()).then(b=>decoder.decodeAudioData(b))
         ]);
         this.manifest=manifest;this.hrtf=hrtf;this.ir=ir;
         this.ready=true;this.button.disabled=this.busy;this.loading.hidden=true;
@@ -77,9 +78,9 @@
       return bank;
     }
     async setupBackground(){
-      await this.ctx.audioWorklet.addModule('./background-processor.js?v=short-wet-1');
+      await this.ctx.audioWorklet.addModule('./background-processor.js?v=config-1');
       const bank=await this.buildBank(this.ctx.sampleRate);
-      const node=new AudioWorkletNode(this.ctx,'satellite-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2]});
+      const node=new AudioWorkletNode(this.ctx,'satellite-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2],processorOptions:{config:CFG}});
       this.worklet=node;
       node.onprocessorerror=()=>{this.report('Background audio processor failed. Reload to retry.');this.active=false;this.finishRemap();clearInterval(this.syncTimer);this.button.setAttribute('aria-pressed','false');this.renderDiagnostics();};
       let resolveReady,rejectReady;const ready=new Promise((r,j)=>{resolveReady=r;rejectReady=j;});

@@ -1,7 +1,8 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
-global.window={};
+require('../sound-config.js');
+global.window={SatelliteSoundConfig:SatelliteConfig.normalize(require('./fixtures/reference-config.json'))};
 require('../sound.js');
 const {level,wet,strength,makeHrtf,meterDbLevel,meterEnvelope,shortLevel,markerAppearance}=window.SatelliteSoundMath;
 const {SatelliteSound}=window;

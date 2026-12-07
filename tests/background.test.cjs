@@ -4,6 +4,10 @@ global.satellite=satellite;global.sampleRate=48000;
 global.AudioWorkletProcessor=class {constructor(){this.messages=[];this.port={postMessage:m=>this.messages.push(m)};}};
 let Processor;global.registerProcessor=(n,p)=>Processor=p;
 require('../background-dsp.js');
+require('../sound-config.js');
+const config=SatelliteConfig.normalize(require('./fixtures/reference-config.json'));
+const {wet}=SatelliteConfig.curves(config);
+const createProcessor=(cfg=config)=>new Processor({processorOptions:{config:cfg}});
 vm.runInThisContext(fs.readFileSync(__dirname+'/../background-processor.js','utf8').replace(/^import .*;$/gm,''));
 const {FFT,fftSize}=global.SatelliteDSP;
 function send(p,data){p.port.onmessage({data});}
@@ -40,7 +44,7 @@ test('FFT round trip and actual satellite library',()=>{
   assert.equal(typeof satellite.propagate,'function');
 });
 test('autonomous real catalog propagation, new sources and stereo output while hidden',()=>{
-  const p=new Processor();setup(p);
+  const p=createProcessor();setup(p);
   const records=catalog();assert.ok(records.length>16000);
   send(p,{type:'records-begin'});
   for(let i=0;i<records.length;i+=256)send(p,{type:'records-chunk',records:records.slice(i,i+256)});
@@ -69,7 +73,7 @@ test('remap assignments are unique and change every possible voice',()=>{
   }
 });
 test('worklet remaps active voices without replacing the graph, catalog or decoded assets',()=>{
-  const p=new Processor();setup(p);
+  const p=createProcessor();setup(p);
   p.advanceOrbit=()=>{};
   p.candidates=new Set(['L1','L2','S1'].map(id=>({id})));
   p.position=s=>({id:s.id,az:25,a:20,alt:1000,moving:s.id.startsWith('L'),orbit:s.id.startsWith('L')?'leo':'other'});
@@ -90,4 +94,21 @@ test('worklet remaps active voices without replacing the graph, catalog or decod
   assert.equal(p.running,true);
   send(p,{type:'remap'});send(p,{type:'stop'});assert.equal(p.remap,null);render(1);
   assert.ok(out.flat().every(ch=>ch.every(x=>x===0)));
+});
+
+test('worklet uses custom display and audio FOV, volume and reverb settings',()=>{
+  const r=structuredClone(require('./fixtures/reference-config.json'));
+  r.view={displayFovDeg:50,audioFovDeg:90};
+  r.short.volume={center:.8,displayEdge:.4};r.short.reverb={min:.4,max:.6,minAltitudeKm:0,maxAltitudeKm:2000};
+  r.long.volume={center:.9,displayEdge:.4,audioEdge:0};r.long.reverb={center:.1,deadZoneRatio:.2,displayEdge:.6,audioEdge:.9};
+  const p=createProcessor(SatelliteConfig.normalize(r));setup(p);
+  p.advanceOrbit=()=>{};
+  const points=[{id:'short',a:45,alt:1000,orbit:'other'},{id:'long',a:70,alt:500,orbit:'leo'},{id:'short-out',a:55,alt:1000,orbit:'other'},{id:'long-out',a:95,alt:500,orbit:'leo'}];
+  p.candidates=new Set(points);p.position=s=>({...s,az:0,moving:true});
+  p.control(0);
+  assert.equal(p.fov,50);assert.equal(p.voices.size,2);
+  assert.ok(Math.abs(p.voices.get('short').wet-.5)<1e-12);
+  assert.ok(Math.abs(p.voices.get('long').goal-.2)<1e-12);
+  assert.ok(Math.abs(p.voices.get('long').wet-.75)<1e-12);
+  assert.ok(!p.voices.has('short-out'));assert.ok(!p.voices.has('long-out'));
 });

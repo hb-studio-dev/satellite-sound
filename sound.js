@@ -2,47 +2,19 @@
 (() => {
   'use strict';
   const CFG = Object.freeze({
-    audioFov: 65, levelAtDisplayEdge: .25,
     updateMs: 50, lookahead: .25, smoothing: .035,
     filterInterval: .10, filterWarmup: .035, filterFade: .12, filterUpdatesPerTick: 2,
-    sourceFade: .025, retireFade: .20, masterGain: .10, masterFadeIn: 3,
+    sourceFade: .025, retireFade: .20,
     meterAttack: .025, meterRelease: 4.0, meterWindow: 2048,
     meterDbMin: -60, meterDbMax: 0, markerExpansion: 13,
     bloomBase: 8, bloomExpansion: 24,
-    shortLevelCenter: 1.0, shortLevelAtDisplayEdge: .70,
-    longRepeatMin: .85, longRepeatMax: .95,
-    shortGapMin: 5, shortGapMax: 10,
-    shortWetMin: .15, shortWetMax: .30, shortDistanceMin: 2000, shortDistanceMax: 30000,
-    longWetDeadZone: .10, longWetAtDisplayEdge: .50
+    ...window.SatelliteSoundConfig
   });
   const clamp = (x, a=0, b=1) => Math.min(b, Math.max(a,x));
   const random = (a,b) => a+(b-a)*Math.random();
-  const cosine = t => (1-Math.cos(Math.PI*clamp(t)))/2;
   const smoothstep = t => t*t*(3-2*t);
   const wrap = a => ((a+180)%360+360)%360-180;
-  // The 25% knee follows the current radar FOV; the outer audio boundary stays at 65°.
-  const level = (a,displayFov) => {
-    const edge=clamp(displayFov,.001,CFG.audioFov-.001);
-    return a<=edge
-      ? 1-(1-CFG.levelAtDisplayEdge)*cosine(a/edge)
-      : CFG.levelAtDisplayEdge*(1-cosine((a-edge)/(CFG.audioFov-edge)));
-  };
-  const shortLevel = (a,displayFov) => {
-    const edge=clamp(displayFov,.001,CFG.audioFov);
-    return CFG.shortLevelCenter+(CFG.shortLevelAtDisplayEdge-CFG.shortLevelCenter)*cosine(a/edge);
-  };
-  // Long: dry in the central 10% of the displayed radius, then two
-  // cosine transitions meeting at the current display FOV (50% wet).
-  const wet = (kind,a,altitude,displayFov) => {
-    if(kind!=='long')return CFG.shortWetMin+(CFG.shortWetMax-CFG.shortWetMin)*
-      clamp((altitude-CFG.shortDistanceMin)/(CFG.shortDistanceMax-CFG.shortDistanceMin));
-    const edge=clamp(displayFov,.001,CFG.audioFov-.001);
-    const deadZone=edge*CFG.longWetDeadZone;
-    if(a<=deadZone)return 0;
-    return a<=edge
-      ? CFG.longWetAtDisplayEdge*cosine((a-deadZone)/(edge-deadZone))
-      : CFG.longWetAtDisplayEdge+(1-CFG.longWetAtDisplayEdge)*cosine((a-edge)/(CFG.audioFov-edge));
-  };
+  const {level,shortLevel,wet}=globalThis.SatelliteConfig.curves(CFG);
   const radii=[0,.25,.5,.75,1], knots=radii.map(smoothstep), factors=[0,.5,1,1.25,1.5];
   function strength(r) {
     const u=smoothstep(clamp(r)); let i=0;
@@ -150,7 +122,7 @@
         ]);
         this.hrtf=hrtf;
         const jobs=['long','short'].flatMap(kind=>manifest[kind].map(url=>({kind,url})));
-        jobs.push({kind:'ir',url:'./audio/st-marys-phase2.flac'});
+        jobs.push({kind:'ir',url:CFG.irPath});
         let cursor=0,done=0;
         this.progress.max=jobs.length;this.progress.value=0;
         // Limit concurrent decodes/fetches to avoid a transient memory spike on mobile.

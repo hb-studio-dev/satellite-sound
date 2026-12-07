@@ -5,6 +5,8 @@ on:
     paths:
       - index.html
       - sound.js
+      - config.json
+      - sound-config.js
       - compass.js
       - background-*.js
       - vendor/**
@@ -67,7 +69,7 @@ jobs:
       - name: Prepare site
         run: |
           mkdir -p _site
-          cp index.html sound.js compass.js background-*.js _site/
+          cp index.html config.json sound-config.js sound.js compass.js background-*.js _site/
           cp -r vendor _site/
           cp -r audio _site/
           python3 generate_audio_manifest.py _site/audio

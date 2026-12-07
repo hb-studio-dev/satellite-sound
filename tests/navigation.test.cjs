@@ -21,11 +21,13 @@ function mock(url){
   vm.runInNewContext(route,scope);
   return {dataset,button,events,counts:()=>({initCalls,listenCalls,cancelCalls}),url:()=>href,setUrl:x=>{href=x;}};
 }
-test('landing has no autoplay or geolocation and Listen opens the radar once',()=>{
+test('landing has no autoplay or geolocation and Listen opens the radar once',async()=>{
   const app=mock('https://example.com/satellite-sound/');
   assert.equal(app.dataset.view,'landing');assert.equal(app.button.disabled,false);
   assert.equal(app.counts().initCalls,0);assert.equal(app.counts().listenCalls,0);
-  app.events.click();
+  const entrance=app.events.click();
+  assert.equal(app.dataset.view,'loading');
+  await entrance;
   assert.equal(app.dataset.view,'sky');assert.match(app.url(),/view=sky/);
   assert.equal(app.counts().initCalls,1);assert.equal(app.counts().listenCalls,1);
   app.setUrl('https://example.com/satellite-sound/');app.events.popstate();
