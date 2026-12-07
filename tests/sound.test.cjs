@@ -31,9 +31,9 @@ test('envelope, wet and measured filter strength checkpoints',()=>{
     assert.ok(Math.abs(shortLevel(fov/2,fov)-.85)<1e-12);
     assert.ok(Math.abs(shortLevel(fov,fov)-.7)<1e-12);
   }
-  assert.equal(wet('short',0,100),.3);
-  assert.equal(wet('short',0,50000),.5);
-  assert.ok(Math.abs(wet('short',0,16000)-.4)<1e-12);
+  assert.equal(wet('short',0,100),.15);
+  assert.equal(wet('short',0,50000),.30);
+  assert.ok(Math.abs(wet('short',0,16000)-.225)<1e-12);
   for(const fov of [20,40,50,60]){
     const dead=fov*.1;
     assert.equal(wet('long',0,500,fov),0);
@@ -145,7 +145,9 @@ test('stationary satellites use short and short is limited to the display FOV',a
   assert.equal(s.voices.get('static-leo').kind,'short');
   assert.equal(s.voices.get('static-geo').kind,'short');
   assert.ok(Math.abs(s.voices.get('static-geo').gain.gain.value-.7)<1e-12);
-  assert.ok(Math.abs(s.voices.get('static-geo').send.gain.value-.5)<1e-12);
+  assert.ok(Math.abs(s.voices.get('static-geo').send.gain.value-.30)<1e-12);
+  assert.ok(Math.abs(s.voices.get('static-geo').dry.gain.value-.70)<1e-12);
+  assert.ok(Math.abs(s.voices.get('static-leo').send.gain.value-.15)<1e-12);
   assert.equal(s.voices.get('static-leo').lastR,30/65);
   assert.ok(!s.voices.has('outside-short'));assert.equal(s.voices.get('outside-long').kind,'long');
   sats=sats.map(x=>x.id==='static-geo'?{...x,el:69}:x);s.tick();

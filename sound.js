@@ -12,7 +12,7 @@
     shortLevelCenter: 1.0, shortLevelAtDisplayEdge: .70,
     longRepeatMin: .85, longRepeatMax: .95,
     shortGapMin: 5, shortGapMax: 10,
-    shortWetMin: .30, shortWetMax: .50, shortDistanceMin: 2000, shortDistanceMax: 30000,
+    shortWetMin: .15, shortWetMax: .30, shortDistanceMin: 2000, shortDistanceMax: 30000,
     longWetDeadZone: .10, longWetAtDisplayEdge: .50
   });
   const clamp = (x, a=0, b=1) => Math.min(b, Math.max(a,x));

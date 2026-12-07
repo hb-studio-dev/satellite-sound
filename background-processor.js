@@ -8,7 +8,7 @@ const RAD=Math.PI/180,DEG=1/RAD,MIN_UP=Math.sin(50*RAD);
 const FOV=65,UPDATE=.05,SMOOTH=.035,RETIRE=.2,FADE=.025;
 const level=(a,f)=>a<=f?1-.75*cos(a/f):.25*(1-cos((a-f)/(FOV-f)));
 const shortLevel=(a,f)=>1-.30*cos(a/f);
-const wet=(kind,a,alt,f)=>kind==='short'?.30+.20*clamp((alt-2000)/28000):a<=f*.1?0:a<=f?.5*cos((a-f*.1)/(f*.9)):.5+.5*cos((a-f)/(FOV-f));
+const wet=(kind,a,alt,f)=>kind==='short'?.15+.15*clamp((alt-2000)/28000):a<=f*.1?0:a<=f?.5*cos((a-f*.1)/(f*.9)):.5+.5*cos((a-f)/(FOV-f));
 const random=(a,b)=>a+(b-a)*Math.random();
 const wrap=a=>((a+180)%360+360)%360-180;
 class Voice{

@@ -25,6 +25,15 @@ function catalog(){
     try{const satrec=satellite.json2satrec(row);if(satrec.error)return [];return [{id:String(row.NORAD_CAT_ID),satrec,orbit:row.MEAN_MOTION>11?'leo':'other'}];}catch{return []}
   });
 }
+test('short wet scales from 15% to 30% with altitude',()=>{
+  for(const fov of [20,40,60])for(const a of [0,fov/2,fov]){
+    assert.equal(wet('short',a,100,fov),.15);
+    assert.equal(wet('short',a,2000,fov),.15);
+    assert.ok(Math.abs(wet('short',a,16000,fov)-.225)<1e-12);
+    assert.equal(wet('short',a,30000,fov),.30);
+    assert.equal(wet('short',a,50000,fov),.30);
+  }
+});
 test('FFT round trip and actual satellite library',()=>{
   const n=512,fft=new FFT(n),r=Float32Array.from({length:n},(_,i)=>Math.sin(i*.123)),original=r.slice(),im=new Float32Array(n);
   fft.run(r,im);fft.run(r,im,true);for(let i=0;i<n;i++)assert.ok(Math.abs(r[i]-original[i])<1e-5);
