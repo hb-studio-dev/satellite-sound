@@ -9,17 +9,17 @@
   "short": {
     "volume": {
       "center": 1,
-      "displayEdge": 0.7
+      "displayEdge": 0.8
     },
     "reverb": {
-      "min": 0.15,
+      "min": 0.25,
       "max": 0.3,
       "minAltitudeKm": 2000,
       "maxAltitudeKm": 30000
     },
     "repeatGapSeconds": {
-      "min": 5,
-      "max": 10
+      "min": 6,
+      "max": 12
     }
   },
   "long": {
