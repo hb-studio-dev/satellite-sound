@@ -64,8 +64,12 @@ header{justify-content:flex-end;margin:0;gap:6px;min-width:0}
 #landing .brand-subtitle{font-size:clamp(11px,2.5vw,17px);margin-top:12px}
 #listenButton{font-size:14px;letter-spacing:.08em;padding:11px 32px;border:1px solid #577789;background:transparent;min-width:128px}
 #listenButton:hover,#listenButton:focus-visible{border-color:var(--accent);color:var(--accent)}
-html[data-view="landing"] main,html[data-view="landing"] #audioLoading{display:none}
+html[data-view="landing"] main,html[data-view="landing"] #audioLoading,
+html[data-view="loading"] main,html[data-view="loading"] #landing{display:none}
 html[data-view="sky"] #landing{display:none}
+/* The entrance owns this screen until toggle() finishes, even when the
+   audio engine temporarily hides its loading overlay between setup stages. */
+html[data-view="loading"] #audioLoading{display:grid;background:var(--bg)}
 header{justify-content:space-between;align-items:center;padding:2px 5px}
 .radar-brand{min-width:0}
 .radar-brand .brand-title{font-size:clamp(17px,2.5vw,25px)}
@@ -955,15 +959,30 @@ function showView(radar){
     if(selected!==null)closeDetail();
   }
 }
-$('listenButton').addEventListener('click',()=>{
+let entranceRequest=0;
+$('listenButton').addEventListener('click',async()=>{
+  if(document.documentElement.dataset.view!=='landing')return;
+  const request=++entranceRequest;
+  document.documentElement.dataset.view='loading';
   const url=new URL(location.href);url.searchParams.set('view','sky');
   history.pushState(null,'',url);
-  document.documentElement.dataset.view='sky';
-  // Resume before any other asynchronous work (including geolocation).
-  sound.toggle({waitForPreload:true});
-  showView(true);
+  // A completed metadata preload is not the same as a ready playback engine.
+  if(sound.ready){
+    $('audioProgress').removeAttribute('value');
+    $('audioLoading').querySelector('span').textContent='Preparing audio…';
+  }
+  // Resume within the original click gesture, before any asynchronous wait.
+  const playback=sound.toggle({waitForPreload:true});
+  // Start GPS and orbital-data loading in parallel, without showing the radar.
+  startRadar();
+  try{await playback;}catch(error){console.error(error);}
+  finally{
+    // Back/forward navigation may have cancelled the entrance while loading.
+    if(request===entranceRequest&&isRadarUrl())showView(true);
+  }
 });
 window.addEventListener('popstate',()=>{
+  ++entranceRequest;
   sound.cancelStart();
   showView(isRadarUrl());
 });
