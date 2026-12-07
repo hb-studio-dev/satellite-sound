@@ -47,3 +47,38 @@ test('autonomous real catalog propagation, new sources and stereo output while h
     console.log({catalog:records.length,events:report.events,updates:report.positionUpdates,propagations:report.propagations,voices:report.voices,peak,maxBlockMs:maxMs.toFixed(2)});
   }finally{Date.now=old;}
 });
+
+test('remap assignments are unique and change every possible voice',()=>{
+  const {remapAssignments}=SatelliteDSP;
+  for(let size=1;size<=8;size++)for(let count=1;count<=size;count++)for(let run=0;run<50;run++){
+    const assets={long:Array.from({length:size},(_,i)=>({url:'L'+i})),short:Array.from({length:size},(_,i)=>({url:'S'+i}))};
+    const voices=['long','short'].flatMap(kind=>assets[kind].slice(0,count).map((asset,i)=>({id:kind+i,kind,asset})));
+    const next=remapAssignments(voices,assets);
+    assert.equal(next.size,voices.length);
+    assert.equal(new Set(Array.from(next.values(),a=>a.url)).size,voices.length);
+    for(const v of voices){assert.ok(assets[v.kind].includes(next.get(v.id)));if(size>1)assert.notEqual(next.get(v.id).url,v.asset.url);}
+  }
+});
+test('worklet remaps active voices without replacing the graph, catalog or decoded assets',()=>{
+  const p=new Processor();setup(p);
+  p.advanceOrbit=()=>{};
+  p.candidates=new Set(['L1','L2','S1'].map(id=>({id})));
+  p.position=s=>({id:s.id,az:25,a:20,alt:1000,moving:s.id.startsWith('L'),orbit:s.id.startsWith('L')?'leo':'other'});
+  send(p,{type:'start'});p.firstSound=-3*sampleRate;
+  const out=[[new Float32Array(128),new Float32Array(128)],[new Float32Array(128),new Float32Array(128)]];
+  const render=n=>{for(let i=0;i<n;i++){p.process([],out);assert.ok(out.flat().every(ch=>ch.every(Number.isFinite)));}};
+  render(30);
+  const previous=new Map(p.voices),urls=new Map(Array.from(previous,([id,v])=>[id,v.asset.url])),assets=p.assets,bank=p.bank,records=p.records;
+  send(p,{type:'remap'});const change=p.remap.change;send(p,{type:'remap'});
+  assert.equal(p.remap.change,change);
+  while(p.frames<change)render(1);
+  render(1);
+  assert.ok(out.flat().every(ch=>Math.abs(ch[0])<1e-8));
+  render(200);
+  assert.equal(p.remap,null);assert.equal(p.messages.filter(m=>m.type==='remap-done').length,1);
+  assert.equal(p.assets,assets);assert.equal(p.bank,bank);assert.equal(p.records,records);
+  for(const [id,v] of p.voices){assert.equal(v,previous.get(id));assert.notEqual(v.asset.url,urls.get(id));}
+  assert.equal(p.running,true);
+  send(p,{type:'remap'});send(p,{type:'stop'});assert.equal(p.remap,null);render(1);
+  assert.ok(out.flat().every(ch=>ch.every(x=>x===0)));
+});

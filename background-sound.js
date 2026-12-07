@@ -77,17 +77,18 @@
       return bank;
     }
     async setupBackground(){
-      await this.ctx.audioWorklet.addModule('./background-processor.js?v=1');
+      await this.ctx.audioWorklet.addModule('./background-processor.js?v=remap-1');
       const bank=await this.buildBank(this.ctx.sampleRate);
       const node=new AudioWorkletNode(this.ctx,'satellite-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2]});
       this.worklet=node;
-      node.onprocessorerror=()=>{this.report('Background audio processor failed. Reload to retry.');this.active=false;clearInterval(this.syncTimer);this.button.setAttribute('aria-pressed','false');this.renderDiagnostics();};
+      node.onprocessorerror=()=>{this.report('Background audio processor failed. Reload to retry.');this.active=false;this.finishRemap();clearInterval(this.syncTimer);this.button.setAttribute('aria-pressed','false');this.renderDiagnostics();};
       let resolveReady,rejectReady;const ready=new Promise((r,j)=>{resolveReady=r;rejectReady=j;});
       ready.catch(()=>{});
       const timeout=setTimeout(()=>rejectReady(Error('AudioWorklet initialization timed out')),180000);
       node.port.onmessage=({data:m})=>{
         if(m.type==='ready'){clearTimeout(timeout);resolveReady();}
         else if(m.type==='error'){clearTimeout(timeout);rejectReady(Error(m.message));this.report(m.message);}
+        else if(m.type==='remap-done')this.finishRemap();
         else if(m.type==='telemetry')this.telemetry(m);
         else if(m.type==='meters'){this.activeMeterIds=new Set(m.meters.map(x=>x[0]));for(const [id,value] of m.meters)this.meters.set(id,value);}
       };
@@ -200,7 +201,21 @@
       }
       this.renderDiagnostics();
     }
+    remap(){
+      if(!this.active||!this.worklet||this.remapResolve)return Promise.resolve();
+      return new Promise(resolve=>{
+        this.remapResolve=resolve;
+        // Stop/error also releases the waiting UI; no audio or asset reload.
+        this.remapTimer=setTimeout(()=>this.finishRemap(),3000);
+        this.worklet.port.postMessage({type:'remap'});
+      });
+    }
+    finishRemap(){
+      clearTimeout(this.remapTimer);this.remapTimer=null;
+      const resolve=this.remapResolve;this.remapResolve=null;resolve?.();
+    }
     stop(){
+      this.finishRemap();
       this.active=false;clearInterval(this.syncTimer);this.syncTimer=null;this.button.setAttribute('aria-pressed','false');
       if(!this.worklet||!this.output)return;
       const now=this.ctx.currentTime;this.output.gain.cancelScheduledValues(now);this.output.gain.setTargetAtTime(0,now,.025);

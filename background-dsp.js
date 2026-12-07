@@ -19,6 +19,27 @@
       if(inv)for(let i=0;i<n;i++){re[i]/=n;im[i]/=n;}
     }
   }
-  g.SatelliteDSP={FFT,BLOCK:128,AZ_STEP:10,R_STEPS:8,
+  // Shuffle within each sound class, without duplicates or unchanged assignments
+  // whenever the pool contains at least two distinct assets.
+  function remapAssignments(voices,assets){
+    const result=new Map();
+    for(const kind of ['long','short']){
+      const group=voices.filter(v=>v.kind===kind);
+      const pool=Array.from(new Map(assets[kind].map(a=>[a.url,a])).values());
+      if(!group.length||pool.length<group.length)continue;
+      for(let i=pool.length-1;i>0;i--){
+        const j=Math.floor(Math.random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]];
+      }
+      for(let i=0;i<group.length;i++){
+        if(pool.length>1&&pool[i].url===group[i].asset.url){
+          const j=(i+1+Math.floor(Math.random()*(pool.length-1)))%pool.length;
+          [pool[i],pool[j]]=[pool[j],pool[i]];
+        }
+      }
+      for(let i=0;i<group.length;i++)result.set(group[i].id,pool[i]);
+    }
+    return result;
+  }
+  g.SatelliteDSP={FFT,BLOCK:128,AZ_STEP:10,R_STEPS:8,remapAssignments,
     fftSize(rate){let n=128;while(n<Math.ceil(384*rate/48000)+127)n*=2;return n;}};
 })(globalThis);

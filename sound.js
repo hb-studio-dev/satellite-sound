@@ -227,6 +227,21 @@
         ramp(this.volumeGain.gain,this.volumeLevel,now,now+.025);
       }
     }
+    async remap(){
+      if(!this.active||this.ctx?.state!=='running')return;
+      const now=this.ctx.currentTime,end=now+CFG.retireFade;
+      const assignments=window.SatelliteDSP.remapAssignments(Array.from(this.voices.values()),this.buffers);
+      for(const v of this.voices.values()){
+        const asset=assignments.get(v.id);
+        if(!asset||asset.url===v.asset.url)continue;
+        for(const {src,edge} of v.sources){
+          ramp(edge.gain,0,now,end);
+          try{src.stop(end);}catch{}
+        }
+        v.asset=asset;v.next=end;
+      }
+      await new Promise(resolve=>setTimeout(resolve,Math.ceil(CFG.retireFade*1000)+100));
+    }
     setupGraph(){
       const c=this.ctx;
       this.mix=c.createGain();this.send=c.createGain();

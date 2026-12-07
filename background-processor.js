@@ -1,7 +1,7 @@
 import './vendor/satellite.min.js';
-import './background-dsp.js';
+import './background-dsp.js?v=remap-1';
 const sat=globalThis.satellite;
-const {FFT,BLOCK:B,AZ_STEP,R_STEPS,fftSize}=globalThis.SatelliteDSP;
+const {FFT,BLOCK:B,AZ_STEP,R_STEPS,fftSize,remapAssignments}=globalThis.SatelliteDSP;
 const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
 const cos=t=>(1-Math.cos(Math.PI*clamp(t)))/2;
 const RAD=Math.PI/180,DEG=1/RAD,MIN_UP=Math.sin(50*RAD);
@@ -21,7 +21,7 @@ class Voice{
 class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
   constructor(){
     super();this.n=fftSize(sampleRate);this.fft=new FFT(this.n);this.assets={long:[],short:[]};this.bank=null;this.records=[];this.observer=null;this.heading=0;this.headingTarget=0;this.fov=40;this.voices=new Map();this.retiring=[];this.blocked=new Map();this.candidates=new Set();
-    this.index=0;this.pass=null;this.nextPass=0;this.running=false;this.frames=0;this.positionUpdates=0;this.propagations=0;this.events=0;this.maxGap=0;this.gaps=0;this.lastWall=0;this.lastReport=0;this.lastMeter=0;this.nextControl=0;this.firstSound=null;this.visible=true;this.blockAt=0;this.mono=new Float32Array(B);this.dryL=new Float32Array(B);this.dryR=new Float32Array(B);this.wetL=new Float32Array(B);this.wetR=new Float32Array(B);this.master=new Float32Array(B);this.sendL=new Float32Array(B);this.sendR=new Float32Array(B);this.outL=new Float32Array(B);this.outR=new Float32Array(B);this.gain=new Float32Array(B);this.wets=new Float32Array(B);this.alpha=1-Math.exp(-1/(sampleRate*SMOOTH));this.epoch=0;
+    this.index=0;this.pass=null;this.nextPass=0;this.running=false;this.frames=0;this.positionUpdates=0;this.propagations=0;this.events=0;this.maxGap=0;this.gaps=0;this.lastWall=0;this.lastReport=0;this.lastMeter=0;this.nextControl=0;this.firstSound=null;this.visible=true;this.blockAt=0;this.mono=new Float32Array(B);this.dryL=new Float32Array(B);this.dryR=new Float32Array(B);this.wetL=new Float32Array(B);this.wetR=new Float32Array(B);this.master=new Float32Array(B);this.sendL=new Float32Array(B);this.sendR=new Float32Array(B);this.outL=new Float32Array(B);this.outR=new Float32Array(B);this.gain=new Float32Array(B);this.wets=new Float32Array(B);this.alpha=1-Math.exp(-1/(sampleRate*SMOOTH));this.epoch=0;this.remap=null;
     this.port.onmessage=({data:m})=>{try{
       if(m.type==='assets-begin'){this.assets={long:[],short:[]};this.bank=m.bank;}
       else if(m.type==='asset'){this.assets[m.kind].push(m.asset);}
@@ -34,11 +34,29 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
         // Retain old positions until the new per-satellite predictions arrive.
       }
       else if(m.type==='control'){this.headingTarget=m.heading;this.fov=clamp(m.fov,1,64.99);}
-      else if(m.type==='start'){this.running=true;this.voices.clear();this.retiring=[];this.blocked.clear();this.firstSound=null;this.nextControl=this.frames;this.lastWall=0;this.epoch=Date.now()-this.frames/sampleRate*1000;}
-      else if(m.type==='stop'){this.running=false;this.voices.clear();this.blocked.clear();this.retiring=[];this.dryL.fill(0);this.dryR.fill(0);this.wetL.fill(0);this.wetR.fill(0);}
+      else if(m.type==='remap'){this.beginRemap();}
+      else if(m.type==='start'){this.remap=null;this.running=true;this.voices.clear();this.retiring=[];this.blocked.clear();this.firstSound=null;this.nextControl=this.frames;this.lastWall=0;this.epoch=Date.now()-this.frames/sampleRate*1000;}
+      else if(m.type==='stop'){this.remap=null;this.running=false;this.voices.clear();this.blocked.clear();this.retiring=[];this.dryL.fill(0);this.dryR.fill(0);this.wetL.fill(0);this.wetR.fill(0);}
       else if(m.type==='visibility'){this.visible=m.visible;if(this.visible)this.report();}
       else if(m.type==='snapshot')this.report(m.id);
     }catch(e){this.port.postMessage({type:'error',message:String(e)});}};
+  }
+  beginRemap(){
+    if(!this.running){this.port.postMessage({type:'remap-done'});return;}
+    if(this.remap)return;
+    const start=this.frames+(B-this.blockAt)%B;
+    const change=start+Math.ceil(.2*sampleRate/B)*B;
+    this.remap={start,change,end:change+Math.ceil(.35*sampleRate/B)*B,applied:false};
+  }
+  applyRemap(base){
+    const voices=Array.from(this.voices.values()),assignments=remapAssignments(voices,this.assets);
+    for(const v of voices){
+      const asset=assignments.get(v.id);
+      if(!asset||asset.url===v.asset.url)continue;
+      v.asset=asset;v.sources.length=0;v.history.fill(0);v.tailBlocks=0;
+      v.next=base; // Reuse the positioned voice and its HRTF, not the previous sources.
+    }
+    this.retiring.length=0;this.blocked.clear();
   }
   report(id){
     this.port.postMessage({type:'telemetry',id,wall:Date.now(),seconds:this.frames/sampleRate,events:this.events,positionUpdates:this.positionUpdates,propagations:this.propagations,maxGap:this.maxGap,gaps:this.gaps,voices:this.voices.size,meters:Array.from(this.voices,([id,v])=>[id,v.meter]),catalog:this.records.length,passMs:this.lastPassMs||0});
@@ -152,10 +170,17 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     if(!this.running||!this.bank)return;
     this.advanceOrbit(now);
     if(this.frames>=this.nextControl){this.control(now);this.nextControl+=Math.round(sampleRate*UPDATE);}
+    const remap=this.remap;
+    if(remap&&base>=remap.change&&!remap.applied){this.applyRemap(base);remap.applied=true;}
+    if(remap&&base>=remap.end){this.remap=null;this.port.postMessage({type:'remap-done'});}
     for(const v of this.voices.values())this.renderVoice(v,base);
     for(let j=this.retiring.length-1;j>=0;j--){const v=this.retiring[j];if(base>=v.retireAt){this.retiring.splice(j,1);continue;}this.renderVoice(v,base);}
     for(let i=0;i<B;i++){
-      const f=this.firstSound===null?0:clamp((base+i-this.firstSound)/(3*sampleRate));
+      let f=this.firstSound===null?0:clamp((base+i-this.firstSound)/(3*sampleRate));
+      if(remap){
+        const frame=base+i;
+        f*=frame<remap.change?1-cos((frame-remap.start)/(remap.change-remap.start)):cos((frame-remap.change)/(remap.end-remap.change));
+      }
       this.dryL[i]*=f;this.dryR[i]*=f;this.wetL[i]*=f;this.wetR[i]*=f;
     }
   }
