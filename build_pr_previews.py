@@ -44,7 +44,7 @@ def list_open_prs(repository):
 
 
 def allowed(path):
-    return (path in REQUIRED
+    return (path in REQUIRED or path == "permission-help.js"
             or re.fullmatch(r"background-[^/]+\.js", path)
             or path.startswith(("audio/", "vendor/")))
 
