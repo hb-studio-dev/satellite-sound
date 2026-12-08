@@ -85,12 +85,13 @@ html[data-view="sky"]{overflow-x:hidden;overflow-x:clip}
 #landing .brand-subtitle{font-size:clamp(11px,2.5vw,17px);margin-top:12px}
 #listenButton{font-size:14px;letter-spacing:.08em;padding:11px 32px;border:1px solid #577789;background:transparent;min-width:128px}
 #listenButton:hover,#listenButton:focus-visible{border-color:var(--accent);color:var(--accent)}
-html[data-view="landing"] main,html[data-view="landing"] #audioLoading,
+html[data-view="landing"] main,
 html[data-view="loading"] main,html[data-view="loading"] #landing{display:none}
 html[data-view="sky"] #landing{display:none}
 /* The entrance owns this screen until toggle() finishes, even when the
    audio engine temporarily hides its loading overlay between setup stages. */
 html[data-view="loading"] #audioLoading{display:grid;background:var(--bg)}
+html[data-view="landing"] #audioLoading{background:var(--bg)}
 header{justify-content:space-between;align-items:center;padding:2px 5px}
 .radar-brand{min-width:0}
 .radar-brand .brand-title{font-size:clamp(17px,2.5vw,25px)}
@@ -209,7 +210,7 @@ try{
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
   await import('./sound.js?v=master-meter-3');
-  await import('./background-sound.js?v=remap-2');
+  await import('./background-sound.js?v=preload-1');
 }catch(error){
   console.error(error);
   const message='Configuration error: '+error.message;
@@ -218,9 +219,9 @@ try{
   for(const id of ['radarError','configError']){
     const el=document.getElementById(id);el.textContent=message;el.hidden=false;
   }
-  // Configuration failures must not leave a direct visitor on a permanent loader.
+  // Configuration failures must not leave any visitor on a permanent loader.
+  document.getElementById('audioLoading').hidden=true;
   if(document.documentElement.dataset.view==='loading'){
-    document.getElementById('audioLoading').hidden=true;
     document.documentElement.dataset.view='sky';
   }
   throw error;
@@ -1084,7 +1085,7 @@ async function enterSkyWithoutSound(){
   const request=++entranceRequest;
   document.documentElement.dataset.view='loading';
   // A direct URL must not unlock or start audio without a user gesture.
-  // Wait for the normal preload and initial orbital-data load, not for GPS permission.
+  // Wait for all audio assets and initial orbital data, not for GPS permission.
   try{
     await Promise.allSettled([sound.preloadPromise,startRadar()]);
   }finally{
@@ -1097,7 +1098,7 @@ $('listenButton').addEventListener('click',async()=>{
   document.documentElement.dataset.view='loading';
   const url=new URL(location.href);url.searchParams.set('view','sky');
   history.pushState(null,'',url);
-  // A completed metadata preload is not the same as a ready playback engine.
+  // All assets have been decoded; only real-time playback setup remains.
   if(sound.ready){
     $('audioProgress').removeAttribute('value');
     $('audioLoading').querySelector('span').textContent='Preparing audio…';
@@ -1123,7 +1124,9 @@ window.addEventListener('pagehide',stopCurrentLocation);
 window.addEventListener('pageshow',e=>{
   if(e.persisted&&isRadarUrl())requestCurrentLocation();
 });
-$('listenButton').disabled=false;
+// Keep the entrance unavailable until the shared initial preload settles.
+// A failure still permits entering the silent radar to see the error.
+Promise.resolve(sound.preloadPromise).finally(()=>{$('listenButton').disabled=false;});
 if(isRadarUrl())enterSkyWithoutSound();
 else showView(false);
 </script></body></html>

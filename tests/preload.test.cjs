@@ -1,0 +1,77 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+
+function mock(){
+  const fetched=[],decoded=[],messages=[];
+  let realtime=0,modules=0;
+  const status={},label={},progress={removeAttribute(){}},loading={querySelector:()=>label};
+  const button={};
+  class Offline{
+    async decodeAudioData(bytes){
+      decoded.push(bytes);
+      return {sampleRate:48000,numberOfChannels:1,getChannelData:()=>new Float32Array([.1,.2])};
+    }
+  }
+  class Base{
+    constructor(options){Object.assign(this,options);this.ready=false;this.busy=false;this.preloadPromise=this.preload();}
+    report(message){this.status.textContent=message;}
+  }
+  const window={SatelliteSound:Base,SatelliteSoundConfig:{irPath:'ir.flac'},
+    SatelliteDSP:{FFT:class{run(){}},AZ_STEP:360,R_STEPS:1,fftSize:()=>4},
+    SatelliteSoundMath:{makeHrtf:()=>({getChannelData:()=>new Float32Array([1])})},
+    OfflineAudioContext:Offline,AudioContext:class{constructor(){realtime++;}}};
+  class Worklet{
+    constructor(){
+      this.port={postMessage:(message,buffers=[])=>{
+        messages.push(structuredClone(message,{transfer:buffers}));
+        if(message.type==='assets-end')queueMicrotask(()=>this.port.onmessage({data:{type:'ready'}}));
+      }};
+    }
+    connect(){} disconnect(){}
+  }
+  const scope={window,URLSearchParams,location:{search:''},document:{addEventListener(){}},
+    AudioWorkletNode:Worklet,Float32Array,setTimeout,clearTimeout,console,
+    fetch:async url=>{
+      fetched.push(url);
+      return {ok:true,json:async()=>url.includes('manifest')?{long:['long.flac'],short:['short.flac']}:{},
+        arrayBuffer:async()=>url};
+    }};
+  vm.runInNewContext(fs.readFileSync(__dirname+'/../background-sound.js','utf8'),scope);
+  const sound=new window.SatelliteBackgroundSound({button,loading,progress,status});
+  const attachContext=()=>{sound.ctx={sampleRate:48000,audioWorklet:{async addModule(){modules++;}}};};
+  return {sound,button,loading,fetched,decoded,messages,attachContext,counts:()=>({realtime,modules})};
+}
+
+test('all audio samples and HRTF bank are prepared before a playback gesture',async()=>{
+  const {sound,button,loading,fetched,decoded,counts}=mock();
+  assert.equal(button.disabled,true);
+  assert.equal(loading.hidden,false);
+  await sound.preloadPromise;
+  assert.equal(sound.ready,true);
+  assert.equal(button.disabled,false);
+  assert.equal(loading.hidden,true);
+  assert.deepEqual([...decoded].sort(),['ir.flac','long.flac','short.flac']);
+  assert.equal(fetched.length,5);
+  assert.equal(sound.assets.length,2);
+  assert.ok(sound.bank.byteLength>0);
+  assert.deepEqual(counts(),{realtime:0,modules:0});
+});
+
+test('worklet initialization transfers prepared PCM once with no further audio decoding or fetch',async()=>{
+  const {sound,fetched,decoded,messages,attachContext,counts}=mock();
+  await sound.preloadPromise;
+  attachContext();
+  const first=sound.ensureBackground();
+  assert.equal(sound.ensureBackground(),first);
+  await first;
+  await sound.ensureBackground();
+  assert.equal(fetched.length,5);
+  assert.equal(decoded.length,3);
+  assert.equal(counts().modules,1);
+  assert.deepEqual(messages.map(m=>m.type),['assets-begin','asset','asset','assets-end']);
+  assert.equal(sound.assets.length,0);
+  assert.equal(sound.bank,null);
+  assert.equal(messages[1].asset.pcm.length,2);
+});

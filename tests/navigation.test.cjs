@@ -8,22 +8,25 @@ function mock(url){
   let href=url,initCalls=0,listenCalls=0,cancelCalls=0;
   const events={},button={disabled:true,addEventListener(name,fn){events[name]=fn;}};
   const dataset={};
+  let finishPreload;const preloadPromise=new Promise(resolve=>{finishPreload=resolve;});
   const scope={
     URL,URLSearchParams,
     location:{get search(){return new URL(href).search;},get href(){return href;}},
     document:{documentElement:{dataset}},history:{pushState(a,b,url){href=url.href;}},
     $:id=>id==='listenButton'?button:{open:false},
-    sound:{toggle(options){assert.equal(options.waitForPreload,true);listenCalls++;},cancelStart(){cancelCalls++;}},
+    sound:{preloadPromise,toggle(options){assert.equal(options.waitForPreload,true);listenCalls++;},cancelStart(){cancelCalls++;}},
     compass:{enabled:false,pending:false},selected:null,async init(){initCalls++;},draw(){},
     requestCurrentLocation(){},stopCurrentLocation(){},
     window:{addEventListener(name,fn){events[name]=fn;}},
   };
   vm.runInNewContext(route,scope);
-  return {dataset,button,events,counts:()=>({initCalls,listenCalls,cancelCalls}),url:()=>href,setUrl:x=>{href=x;}};
+  return {dataset,button,events,finishPreload,counts:()=>({initCalls,listenCalls,cancelCalls}),url:()=>href,setUrl:x=>{href=x;}};
 }
 test('landing has no autoplay or geolocation and Listen opens the radar once',async()=>{
   const app=mock('https://example.com/satellite-sound/');
-  assert.equal(app.dataset.view,'landing');assert.equal(app.button.disabled,false);
+  assert.equal(app.dataset.view,'landing');assert.equal(app.button.disabled,true);
+  app.finishPreload();await new Promise(setImmediate);
+  assert.equal(app.button.disabled,false);
   assert.equal(app.counts().initCalls,0);assert.equal(app.counts().listenCalls,0);
   const entrance=app.events.click();
   assert.equal(app.dataset.view,'loading');
@@ -41,7 +44,8 @@ test('landing has no autoplay or geolocation and Listen opens the radar once',as
 test('direct radar URL finishes loading with sound off',async()=>{
   const app=mock('https://example.com/satellite-sound/?view=sky');
   assert.equal(app.dataset.view,'loading');
-  await new Promise(setImmediate);
+  await new Promise(setImmediate);assert.equal(app.dataset.view,'loading');
+  app.finishPreload();await new Promise(setImmediate);
   assert.equal(app.dataset.view,'sky');assert.equal(app.counts().initCalls,1);
   assert.equal(app.counts().listenCalls,0);
 });
