@@ -8,6 +8,7 @@ on:
       - config.json
       - sound-config.js
       - compass.js
+      - permission-help.js
       - background-*.js
       - vendor/**
       - audio/**
@@ -79,6 +80,7 @@ jobs:
         run: |
           mkdir -p _site
           cp index.html config.json sound-config.js sound.js compass.js background-*.js _site/
+          if [ -f permission-help.js ]; then cp permission-help.js _site/; fi
           cp -r vendor _site/
           cp -r audio _site/
           python3 generate_audio_manifest.py _site/audio
