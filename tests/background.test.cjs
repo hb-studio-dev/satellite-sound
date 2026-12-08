@@ -5,7 +5,7 @@ global.AudioWorkletProcessor=class {constructor(){this.messages=[];this.port={po
 let Processor;global.registerProcessor=(n,p)=>Processor=p;
 require('../background-dsp.js');
 require('../sound-config.js');
-require('../telescope-math.js');
+require('../background-telescope-math.js');
 const config=SatelliteConfig.normalize(require('./fixtures/reference-config.json'));
 const {wet}=SatelliteConfig.curves(config);
 const createProcessor=(cfg=config)=>new Processor({processorOptions:{config:cfg}});

@@ -1,7 +1,7 @@
 import './vendor/satellite.min.js';
 import './background-dsp.js?v=remap-2';
 import './sound-config.js?v=config-1';
-import './telescope-math.js?v=1';
+import './background-telescope-math.js?v=1';
 const sat=globalThis.satellite;
 const {FFT,BLOCK:B,AZ_STEP,R_STEPS,fftSize,remapAssignments}=globalThis.SatelliteDSP;
 const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));

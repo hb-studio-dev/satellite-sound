@@ -1,5 +1,5 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-require('../telescope-math.js');
+require('../background-telescope-math.js');
 const {basis,quaternion,smooth,inside,project}=SatelliteTelescope;
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-8,`${a} != ${b}`);
 const vector=(a,b)=>a.forEach((v,i)=>near(v,b[i]));
