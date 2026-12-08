@@ -208,7 +208,7 @@ try{
   const response=await fetch('./config.json',{cache:'no-cache'});
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
-  await import('./sound.js?v=master-meter-1');
+  await import('./sound.js?v=master-meter-2');
   await import('./background-sound.js?v=remap-2');
 }catch(error){
   console.error(error);

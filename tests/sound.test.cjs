@@ -138,7 +138,7 @@ test('master dB fader follows the playback fade, restores before start and reach
   assert.equal(engine.output.gain.value,0); // moving the fader must never unmute the transport
 });
 
-test('fader marker measures the louder ear, follows the satellite envelope and rests on mute or stop',()=>{
+test('fader marker measures the louder ear, releases faster and rests on mute or stop',()=>{
   const left=new Node(),right=new Node();
   left.sample=0;right.sample=.1;
   const engine=Object.assign(Object.create(SatelliteSound.prototype),{
@@ -151,7 +151,7 @@ test('fader marker measures the louder ear, follows the satellite envelope and r
   left.sample=-right.sample;
   assert.ok(Math.abs(engine.masterMarkerLevel(1100)-loud)<1e-6);
   left.sample=right.sample=0;
-  assert.ok(Math.abs(engine.masterMarkerLevel(2100)-loud*Math.exp(-1/4))<1e-6);
+  assert.ok(Math.abs(engine.masterMarkerLevel(2100)-loud*Math.exp(-1/1.2))<1e-6);
   engine.volumeLevel=0;
   assert.equal(engine.masterMarkerLevel(2200),0);
   left.sample=.01;engine.volumeLevel=1;

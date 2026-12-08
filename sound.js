@@ -5,7 +5,7 @@
     updateMs: 50, lookahead: .25, smoothing: .035,
     filterInterval: .10, filterWarmup: .035, filterFade: .12, filterUpdatesPerTick: 2,
     sourceFade: .025, retireFade: .20,
-    meterAttack: .025, meterRelease: 4.0, meterWindow: 2048,
+    meterAttack: .025, meterRelease: 4.0, masterMeterRelease: 1.2, meterWindow: 2048,
     meterDbMin: -60, meterDbMax: 0, markerExpansion: 13,
     bloomBase: 8, bloomExpansion: 24,
     ...window.SatelliteSoundConfig
@@ -60,8 +60,8 @@
     return out;
   }
   // Exponential envelopes are independent of animation frame rate.
-  function meterEnvelope(previous,target,seconds) {
-    const tau=target>previous?CFG.meterAttack:CFG.meterRelease;
+  function meterEnvelope(previous,target,seconds,release=CFG.meterRelease) {
+    const tau=target>previous?CFG.meterAttack:release;
     return target+(previous-target)*Math.exp(-Math.max(0,seconds)/tau);
   }
   function meterDbLevel(samples) {
@@ -332,7 +332,7 @@
         analyser.getFloatTimeDomainData(this.meterSamples);
         target=Math.max(target,meterDbLevel(this.meterSamples));
       }
-      this.masterMeter=meterEnvelope(this.masterMeter,target,dt);
+      this.masterMeter=meterEnvelope(this.masterMeter,target,dt,CFG.masterMeterRelease);
       return this.masterMeter;
     }
     schedule(v,now){
