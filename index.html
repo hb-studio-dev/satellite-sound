@@ -231,6 +231,7 @@ Observer coordinates are not sent to the orbital data provider.
 <script src="./background-telescope-math.js?v=3"></script>
 <script src="./compass.js?v=telescope-5"></script>
 <script src="./background-dsp.js?v=remap-2"></script>
+<script src="./background-orbits.js?v=1"></script>
 <dialog id="satLightbox" aria-label="Satellite image">
 <button id="closeSatLightbox" type="button" aria-label="閉じる" autofocus>×</button>
 <figure><img id="satLightboxImage" alt="" referrerpolicy="no-referrer"><figcaption id="satLightboxCaption"></figcaption></figure>
@@ -254,7 +255,7 @@ try{
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
   await import('./sound.js?v=radar-depth-1');
-  await import('./background-sound.js?v=telescope-5');
+  await import('./background-sound.js?v=ephemeris-1');
 }catch(error){
   console.error(error);
   const message='Configuration error: '+error.message;
@@ -306,6 +307,7 @@ const DEG=180/Math.PI, RAD=Math.PI/180;
 let records=[], above=[], selected=null, observer=null, locationError=false, sourceLabel='', sourceFile='', fetchedAt=0, loading=false, lastError=null, cache=null, drawn=[];
 const canvas=$('radar'),ctx=canvas.getContext('2d');
 const SAMPLE_MS=1000;
+const orbitCache=new SatelliteOrbits.Cache({base:/\/previews\/pr-\d+\//.test(location.pathname)?'../../orbit-data/':'./orbit-data/'});
 const MOTION_EPSILON = 1e-8;
 const fov=SatelliteSoundConfig.displayFov;
 const permissionHelp=new SatellitePermissionHelp({
@@ -368,7 +370,7 @@ function requestCurrentLocation(force=false){
 }
 // Quoted fields, embedded commas, CRLF and BOM are supported.
 function parseCSV(text){let rows=[],row=[],field='',quoted=false; text=text.replace(/^\uFEFF/,'');for(let i=0;i<text.length;i++){const c=text[i];if(quoted){if(c==='"'&&text[i+1]==='"'){field+='"';i++;}else if(c==='"'){quoted=false;}else field+=c;}else if(c==='"'&&field===''){quoted=true;}else if(c===','){row.push(field);field='';}else if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(field);if(row.some(Boolean))rows.push(row);row=[];field='';}else field+=c;}if(quoted)throw Error('csvQuotes');if(field||row.length){row.push(field);rows.push(row);}const header=rows.shift()?.map(x=>x.trim())||[];const required=['OBJECT_NAME','EPOCH','NORAD_CAT_ID','MEAN_MOTION','ECCENTRICITY','INCLINATION','RA_OF_ASC_NODE','ARG_OF_PERICENTER','MEAN_ANOMALY','BSTAR','MEAN_MOTION_DOT','MEAN_MOTION_DDOT'];if(!required.every(x=>header.includes(x)))throw Error('csvFormat');return rows.filter(r=>r.length===header.length).map(r=>Object.fromEntries(header.map((k,i)=>[k,r[i]])));}
-function setData(csv,label,time,fileName=''){const next=[];for(const row of parseCSV(csv)){try{const omm={...row};for(const k of ['MEAN_MOTION','ECCENTRICITY','INCLINATION','RA_OF_ASC_NODE','ARG_OF_PERICENTER','MEAN_ANOMALY','EPHEMERIS_TYPE','NORAD_CAT_ID','ELEMENT_SET_NO','REV_AT_EPOCH','BSTAR','MEAN_MOTION_DOT','MEAN_MOTION_DDOT']){if(k in omm)omm[k]=Number(omm[k]);}if(!Number.isFinite(omm.NORAD_CAT_ID)||omm.NORAD_CAT_ID<=0||!Number.isFinite(omm.MEAN_MOTION)||omm.MEAN_MOTION<=0)continue;const satrec=satellite.json2satrec(omm);if(!satrec||satrec.error)continue;next.push({id:String(omm.NORAD_CAT_ID),name:omm.OBJECT_NAME,satrec,epoch:omm.EPOCH,meanMotion:omm.MEAN_MOTION,ecc:omm.ECCENTRICITY,inclination:omm.INCLINATION,cospar:omm.OBJECT_ID||''});}catch(e){/* skip invalid elements */}}if(!next.length)throw Error('noValid');records=next;invalidateSamples();sourceLabel=label;sourceFile=fileName;fetchedAt=time;lastError=null;showStatus();tick()}
+function setData(csv,label,time,fileName=''){const next=[];for(const row of parseCSV(csv)){try{const omm={...row};for(const k of ['MEAN_MOTION','ECCENTRICITY','INCLINATION','RA_OF_ASC_NODE','ARG_OF_PERICENTER','MEAN_ANOMALY','EPHEMERIS_TYPE','NORAD_CAT_ID','ELEMENT_SET_NO','REV_AT_EPOCH','BSTAR','MEAN_MOTION_DOT','MEAN_MOTION_DDOT']){if(k in omm)omm[k]=Number(omm[k]);}if(!Number.isFinite(omm.NORAD_CAT_ID)||omm.NORAD_CAT_ID<=0||!Number.isFinite(omm.MEAN_MOTION)||omm.MEAN_MOTION<=0)continue;const satrec=satellite.json2satrec(omm);if(!satrec||satrec.error)continue;next.push({id:String(omm.NORAD_CAT_ID),name:omm.OBJECT_NAME,satrec,epoch:omm.EPOCH,meanMotion:omm.MEAN_MOTION,ecc:omm.ECCENTRICITY,inclination:omm.INCLINATION,cospar:omm.OBJECT_ID||''});}catch(e){/* skip invalid elements */}}if(!next.length)throw Error('noValid');records=next;orbitCache.setCatalog(csv,records);invalidateSamples();sourceLabel=label;sourceFile=fileName;fetchedAt=time;lastError=null;showStatus();tick()}
 function db(){return new Promise((resolve,reject)=>{const request=indexedDB.open(KEY,1);request.onupgradeneeded=()=>request.result.createObjectStore('cache');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});}
 async function store(mode,key,value){const d=await db();return new Promise((resolve,reject)=>{const tx=d.transaction('cache',mode);const s=tx.objectStore('cache');const r=mode==='readonly'?s.get(key):s.put(value,key);tx.oncomplete=()=>{d.close();resolve(r.result)};tx.onerror=()=>{d.close();reject(tx.error)};tx.onabort=()=>{d.close();reject(tx.error)}})}
 // Read the shared file on our own server, never query CelesTrak from the browser.
@@ -393,17 +395,22 @@ async function loadData(){
   }finally{loading=false;}
 }
 // Sample positions at absolute one-second boundaries. The second sample is
-// predicted from the orbital elements, not fetched from an API.
+// interpolated from shared predictions when available; otherwise calculated locally.
 function sampleAt(ms){
   const now=new Date(ms),gmst=satellite.gstime(now),positions=new Map();
-  for(const rec of records){try{
-    const p=satellite.propagate(rec.satrec,now);
-    if(!p?.position||typeof p.position!=='object')continue;
-    const ecf=satellite.eciToEcf(p.position,gmst),look=satellite.ecfToLookAngles(observer,ecf);
+  const predicted=SatelliteOrbits.sampler(orbitCache.blocks,ms,records.length);
+  for(let i=0;i<records.length;i++){try{
+    const rec=records[i];let ecf=predicted?.(i);
+    if(!ecf){
+      const p=satellite.propagate(rec.satrec,now);
+      if(!p?.position||typeof p.position!=='object')continue;
+      ecf=satellite.eciToEcf(p.position,gmst);
+    }
+    const look=satellite.ecfToLookAngles(observer,ecf);
     if(![look.elevation,look.azimuth,look.rangeSat].every(Number.isFinite))continue;
     // Local east/north/up unit vector: avoids azimuth wrap and zenith singularity.
     const h=Math.cos(look.elevation);
-    positions.set(rec.id,{rec,x:ecf.x,y:ecf.y,z:ecf.z,e:h*Math.sin(look.azimuth),n:h*Math.cos(look.azimuth),u:Math.sin(look.elevation),range:look.rangeSat,altitude:Math.hypot(p.position.x,p.position.y,p.position.z)-6378.137});
+    positions.set(rec.id,{rec,x:ecf.x,y:ecf.y,z:ecf.z,e:h*Math.sin(look.azimuth),n:h*Math.cos(look.azimuth),u:Math.sin(look.elevation),range:look.rangeSat,altitude:Math.hypot(ecf.x,ecf.y,ecf.z)-6378.137});
   }catch{}}
   return {ms,positions};
 }
@@ -1059,7 +1066,8 @@ async function init(){
   try{cache=await store('readonly','active');if(cache)setData(cache.csv,'browserCache',cache.time);}catch{}
   await loadData();
   setInterval(()=>{if(!document.hidden)loadData();},REFRESH_MS);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadData();});
+  setInterval(()=>{if(!document.hidden)orbitCache.refresh();},30000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){loadData();orbitCache.refresh();}});
 }
 translateStatic();
 $('language').onchange=()=>{
@@ -1141,7 +1149,7 @@ function setupLanguagePicker(){
 }
 setupLanguagePicker();
 const sound=new (new URLSearchParams(location.search).get("engine")==="legacy"?SatelliteSound:SatelliteBackgroundSound)({
-  getRecords:()=>records,getObserver:()=>observer,
+  getRecords:()=>records,getObserver:()=>observer,getOrbitData:()=>orbitCache.blocks,
   positions:()=> {
     const ms=Date.now();
     if(!observer||!records.length||!window.satellite)return [];
