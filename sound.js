@@ -75,16 +75,16 @@
     const db=20*Math.log10(amplitude);
     return clamp((db-CFG.meterDbMin)/(CFG.meterDbMax-CFG.meterDbMin));
   }
-  function markerAppearance(moving,selected,meter) {
+  // Marker dynamics are visual only and depend on sound, not orbital motion
+  // or distance. Preserve the existing moving-marker response for all satellites.
+  function markerAppearance(selected,meter) {
     meter=clamp(meter);
-    const activity=moving?1:clamp(meter*8);
-    const radius=(selected?5:2.4+.8*activity)+CFG.markerExpansion*meter;
+    const radius=(selected?5:3.2)+CFG.markerExpansion*meter;
     return {
       radius,
       extent:radius+(selected?4.5:0),
       bloomRadius:radius+CFG.bloomBase+CFG.bloomExpansion*meter,
-      bloomAlpha:(.35+.65*meter)*activity,
-      coreAlpha:.25+.75*activity
+      bloomAlpha:.35+.65*meter
     };
   }
   function smooth(param,value,now) {param.setTargetAtTime(value,now,CFG.smoothing);}

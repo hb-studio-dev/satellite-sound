@@ -252,7 +252,7 @@ try{
   const response=await fetch('./config.json',{cache:'no-cache'});
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
-  await import('./sound.js?v=master-meter-3');
+  await import('./sound.js?v=radar-depth-1');
   await import('./background-sound.js?v=telescope-5');
 }catch(error){
   console.error(error);
@@ -470,7 +470,21 @@ function tick(){
   above=positionsAt(now.getTime()).sort((a,b)=>b.el-a.el);
   renderDetail(now);
 }
-function color(s){return '#69e1ce'}
+// Fixed absolute slant-range scale: a new arrival never changes another marker's color.
+const RADAR_NEAR_KM=300,RADAR_FAR_KM=40000,RADAR_MIN_BRIGHTNESS=.4;
+const RADAR_LOG_RANGE=Math.log(RADAR_FAR_KM/RADAR_NEAR_KM);
+function radarBrightness(range){
+  if(!Number.isFinite(range)||range<=0)return RADAR_MIN_BRIGHTNESS;
+  const t=Math.max(0,Math.min(1,Math.log(range/RADAR_NEAR_KM)/RADAR_LOG_RANGE));
+  return 1-(1-RADAR_MIN_BRIGHTNESS)*t;
+}
+function color(s){
+  const brightness=radarBrightness(s.range);
+  // Mix toward the radar background (#0b1520), keeping the point opaque
+  // so a nearby satellite actually occludes a farther one.
+  return 'rgb('+[11+94*brightness,21+204*brightness,32+174*brightness].map(Math.round).join(',')+')';
+}
+function farToNear(a,b){return b.range-a.range;}
 // Cache one soft radial texture; scaling it is cheaper than per-point shadow blur.
 let bloomTexture=null;
 function drawBloom(x,y,radius,alpha){
@@ -588,12 +602,12 @@ function drawRadarLabels(width,height,cx,cy,r,heading,telescope=false){
     const {elbowX,elbowY,endX,textX,box}=radarLabelGeometry(p,state.choice,state.textWidth);
     const a=state.alpha,fade=edge*a*a*(3-2*a);
     if(fade>=0.05)radarLabels.push({...box,s:p.s,x:p.x,y:p.y});
-    ctx.globalAlpha=fade*(isSelected?1:(p.s.moving?0.8:0.48));
+    ctx.globalAlpha=fade*(isSelected?1:0.8);
     ctx.strokeStyle=color(p.s);ctx.beginPath();
     const distance=Math.hypot(elbowX-p.x,elbowY-p.y),gap=Math.min(distance,p.markerExtent+1.5);
     ctx.moveTo(p.x+(elbowX-p.x)*gap/distance,p.y+(elbowY-p.y)*gap/distance);
     ctx.lineTo(elbowX,elbowY);ctx.lineTo(endX,elbowY);ctx.stroke();
-    ctx.globalAlpha=fade*(isSelected?1:(p.s.moving?1:.72));
+    ctx.globalAlpha=fade;
     ctx.fillStyle=isSelected?'#fff':'#b8cbd8';ctx.fillText(state.name,textX,elbowY);
   }
   ctx.restore();
@@ -602,17 +616,24 @@ function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!wi
   // Clip only the satellite markers (including their glow and selection ring).
   // The center may travel outside the circle while a portion is still visible.
   ctx.save();ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.clip();
-  for(const s of positionsAt(Date.now(),radarAngularMargin(RADAR_DRAW_MARGIN_PX,r),fov,pose)){const rr=r*(90-s.el)/(fov/2),t=(s.az-heading)*RAD,x=cx+rr*Math.sin(t),y=cy-rr*Math.cos(t);
+  // Sort by distance from the real or Telescope virtual observer.
+  // Paint all sound-reactive glows first, then opaque cores back-to-front.
+  // A neighboring glow must not wash out a marker's distance-coded color.
+  const sats=positionsAt(Date.now(),radarAngularMargin(RADAR_DRAW_MARGIN_PX,r),fov,pose).sort(farToNear);
+  for(const s of sats){const rr=r*(90-s.el)/(fov/2),t=(s.az-heading)*RAD,x=cx+rr*Math.sin(t),y=cy-rr*Math.cos(t);
     const meter=sound.markerLevel(s.id);
-    const {radius:markerRadius,extent:markerExtent,bloomRadius,bloomAlpha,coreAlpha}=
-      SatelliteSoundMath.markerAppearance(s.moving,s.id===selected,meter);
+    const {radius:markerRadius,extent:markerExtent,bloomRadius,bloomAlpha}=
+      SatelliteSoundMath.markerAppearance(s.id===selected,meter);
     if(rr>=r+Math.max(markerExtent,bloomAlpha>0?bloomRadius:0))continue;
     if(rr<r+markerExtent)drawn.push({x,y,s,markerRadius,markerExtent});
     drawBloom(x,y,bloomRadius,bloomAlpha);
-    ctx.save();ctx.globalAlpha=coreAlpha;ctx.fillStyle=color(s);
+  }
+  for(const {x,y,s,markerRadius} of drawn){
+    ctx.save();ctx.fillStyle=color(s);
     ctx.beginPath();ctx.arc(x,y,markerRadius,0,Math.PI*2);ctx.fill();
-    if(s.id===selected){ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.beginPath();ctx.arc(x,y,markerRadius+4,0,Math.PI*2);ctx.stroke();}
-    ctx.restore();}
+    if(s.id===selected){ctx.strokeStyle='#fff';ctx.beginPath();ctx.arc(x,y,markerRadius+4,0,Math.PI*2);ctx.stroke();}
+    ctx.restore();
+  }
   ctx.restore(); // End circular clipping before drawing other UI.
   drawRadarLabels(width,height,cx,cy,r,heading,Boolean(pose));
   if(!records.length){ctx.fillStyle='#93a8bb';ctx.fillText(t('waiting'),cx,cy-18)}}
@@ -991,8 +1012,11 @@ function satelliteAtPointer(clientX,clientY){
   const width=canvas.clientWidth,height=canvas.clientHeight,r=radarRadius(width,height);
   if(Math.hypot(x-width/2,y-height/2)>r)return null;
   let nearest=null,best=Infinity;
-  for(const p of drawn){
-    const d=Math.hypot(p.x-x,p.y-y);
+  // Prefer the visible topmost core if markers overlap; keep the forgiving
+  // nearest-center hit area's behavior for clicks just outside the cores.
+  for(let i=drawn.length-1;i>=0;i--){
+    const p=drawn[i],d=Math.hypot(p.x-x,p.y-y);
+    if(d<=p.markerRadius)return p;
     if(d<=Math.max(SATELLITE_HIT_RADIUS,p.markerExtent)&&d<best){best=d;nearest=p;}
   }
   return nearest;
@@ -1143,13 +1167,13 @@ remapButton.addEventListener('click',async()=>{
 updateRemapButton();
 const volumeMarker=document.querySelector('.volume-marker');
 const reduceVolumeMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
-const restingMarker=SatelliteSoundMath.markerAppearance(true,false,0);
+const restingMarker=SatelliteSoundMath.markerAppearance(false,0);
 let paintedVolumeLevel=0;
 function drawVolumeMarker(timeMs){
   const level=reduceVolumeMotion.matches?0:Math.round(sound.masterMarkerLevel(timeMs)*256)/256;
   if(level===paintedVolumeLevel)return;
   paintedVolumeLevel=level;
-  const {radius,bloomRadius,bloomAlpha}=SatelliteSoundMath.markerAppearance(true,false,level);
+  const {radius,bloomRadius,bloomAlpha}=SatelliteSoundMath.markerAppearance(false,level);
   // Amplify the master marker's response while keeping its resting size.
   const diameter=8+2.3*(radius-restingMarker.radius);
   const blur=8+1.5*(bloomRadius-restingMarker.bloomRadius);

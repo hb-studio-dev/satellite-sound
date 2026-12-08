@@ -191,15 +191,16 @@ test('stationary satellites use short and short is limited to the display FOV',a
   assert.equal(s.retiring.size,0);
 });
 
-test('stationary satellite markers expand and bloom like moving markers when sounding',()=>{
-  const silent=markerAppearance(false,false,0);
-  assert.equal(silent.radius,2.4);assert.equal(silent.bloomAlpha,0);
-  for(const meter of [.125,.25,.5,1]){
-    assert.deepEqual(markerAppearance(false,false,meter),markerAppearance(true,false,meter));
+test('marker size and bloom retain the sound-only response',()=>{
+  const silent=markerAppearance(false,0);
+  assert.equal(silent.radius,3.2);assert.equal(silent.bloomAlpha,.35);
+  for(const meter of [.05,.125,.25,.5,1]){
+    const current=markerAppearance(false,meter);
+    assert.ok(current.radius>silent.radius);
+    assert.ok(current.bloomAlpha>silent.bloomAlpha);
+    assert.ok(current.bloomRadius>silent.bloomRadius);
   }
-  assert.ok(markerAppearance(false,false,.05).radius>silent.radius);
-  assert.ok(markerAppearance(false,false,.05).bloomAlpha>0);
-  assert.ok(markerAppearance(false,false,1).bloomRadius>markerAppearance(false,false,.5).bloomRadius);
+  assert.ok(markerAppearance(false,1).bloomRadius>markerAppearance(false,.5).bloomRadius);
 });
 
 test('Listen unlocks AudioContext in the click before waiting for preload',async()=>{
