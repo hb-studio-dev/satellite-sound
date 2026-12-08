@@ -192,7 +192,7 @@ main .work-credit{padding:0 5px max(0px,env(safe-area-inset-bottom))}
 <div class="work-credit"><div>An audiovisual work by HB Studio.</div><div>© 2026 HB Studio.</div></div>
 </section>
 <main>
-<header><div class="radar-brand"><h1 class="brand-title">SATELLITONE</h1><p class="brand-subtitle">Soundscape from Orbiting Satellites</p></div><div class="header-tools"><button class="mode-button" id="soundMode" type="button" aria-pressed="false" disabled>Sound Mode</button><button class="mode-button" id="remapSound" type="button" title="Randomize satellite sound assignments" disabled>Remap Sound</button><button class="mode-button" id="compassMode" type="button" aria-pressed="false">Compass Mode</button><button class="mode-button" id="permissionHelpButton" type="button" hidden>Permission help</button><span class="mode-status" id="soundStatus" role="status" hidden></span><span class="mode-status" id="compassStatus" role="status" hidden></span><div class="language-control"><span id="languageLabel" data-i18n="lang">言語</span><div class="language-picker" id="languagePicker"><select id="language" aria-label="Language"><option value="auto">自動</option><option value="ja">日本語</option><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="ko">한국어</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="es">Español</option><option value="pt">Português</option><option value="it">Italiano</option><option value="ru">Русский</option></select><button class="language-trigger" id="languageTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="languagePopup" aria-labelledby="languageLabel languageValue" hidden><span id="languageValue"></span></button><div class="language-popup" id="languagePopup" role="listbox" aria-labelledby="languageLabel" hidden></div></div></div></div></header>
+<header><div class="radar-brand"><h1 class="brand-title">SATELLITONE</h1><p class="brand-subtitle">Soundscape from Orbiting Satellites</p></div><div class="header-tools"><button class="mode-button" id="soundMode" type="button" aria-pressed="false" disabled>Sound Mode</button><button class="mode-button" id="remapSound" type="button" title="Randomize satellite sound assignments" disabled>Remap Sound</button><button class="mode-button" id="compassMode" type="button" aria-pressed="false">Compass Mode</button><button class="mode-button" id="telescopeMode" type="button" aria-pressed="false">Telescope Mode</button><button class="mode-button" id="permissionHelpButton" type="button" hidden>Permission help</button><span class="mode-status" id="soundStatus" role="status" hidden></span><span class="mode-status" id="compassStatus" role="status" hidden></span><div class="language-control"><span id="languageLabel" data-i18n="lang">言語</span><div class="language-picker" id="languagePicker"><select id="language" aria-label="Language"><option value="auto">自動</option><option value="ja">日本語</option><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="ko">한국어</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="es">Español</option><option value="pt">Português</option><option value="it">Italiano</option><option value="ru">Русский</option></select><button class="language-trigger" id="languageTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="languagePopup" aria-labelledby="languageLabel languageValue" hidden><span id="languageValue"></span></button><div class="language-popup" id="languagePopup" role="listbox" aria-labelledby="languageLabel" hidden></div></div></div></div></header>
 <div class="layout" id="layout">
 <section class="sky-panel"><p id="radarError" role="alert" hidden></p><canvas id="radar" tabindex="0" data-i18n-aria="radar" aria-label="北を上とした天頂レーダー。中心は天頂、外周は視野角の境界。"></canvas></section>
 <aside class="panel detail-panel" id="detailPanel" aria-labelledby="detailHeading" hidden>
@@ -227,7 +227,8 @@ Observer coordinates are not sent to the orbital data provider.
 </div>
 </main>
 <div id="audioLoading" role="status" aria-live="polite"><div><span>Loading audio…</span><progress id="audioProgress" max="44"></progress></div></div>
-<script src="./compass.js?v=permission-help-1"></script>
+<script src="./telescope-math.js?v=1"></script>
+<script src="./compass.js?v=telescope-1"></script>
 <script src="./background-dsp.js?v=remap-2"></script>
 <dialog id="satLightbox" aria-label="Satellite image">
 <button id="closeSatLightbox" type="button" aria-label="閉じる" autofocus>×</button>
@@ -252,7 +253,7 @@ try{
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
   await import('./sound.js?v=master-meter-3');
-  await import('./background-sound.js?v=preload-1');
+  await import('./background-sound.js?v=telescope-1');
 }catch(error){
   console.error(error);
   const message='Configuration error: '+error.message;
@@ -309,10 +310,11 @@ const fov=SatelliteSoundConfig.displayFov;
 const permissionHelp=new SatellitePermissionHelp({
   language:()=>language,retry:kind=>{
     if(kind==='location'){stopCurrentLocation();requestCurrentLocation(true);}
-    else compass.toggle();
+    else compass.retry();
   }
 });
 const compass=new SatelliteCompass($('compassMode'),$('compassStatus'),{
+  telescopeButton:$('telescopeMode'),
   onFailure:reason=>permissionHelp.report('compass',reason),
   onSuccess:()=>permissionHelp.resolved('compass')
 });
@@ -432,9 +434,19 @@ function radarRadius(width=canvas.clientWidth,height=canvas.clientHeight){
 function radarAngularMargin(px,r=radarRadius()){
   return r>0 ? px/r*(fov/2) : 0;
 }
-function positionsAt(ms,marginDegrees=0,fullFov=fov){
+function positionsAt(ms,marginDegrees=0,fullFov=fov,pose=compass.pose()){
   if(!sampleStart||!sampleEnd)return [];
   const t=Math.max(0,Math.min(1,(ms-sampleStart.ms)/(sampleEnd.ms-sampleStart.ms))),minimum=Math.max(-90,90-fullFov/2-marginDegrees),result=[];
+  if(pose){
+    const minDot=Math.cos(Math.min(180,fullFov/2+marginDegrees)*RAD);
+    for(const p of pairs){
+      const {a,b}=p,e=a.e+(b.e-a.e)*t,n=a.n+(b.n-a.n)*t,u=a.u+(b.u-a.u)*t;
+      if(!SatelliteTelescope.inside(e,n,u,pose,minDot))continue;
+      const angles=SatelliteTelescope.project(e,n,u,pose);
+      result.push({...a.rec,az:angles.az,el:angles.el,range:a.range+(b.range-a.range)*t,altitude:a.altitude+(b.altitude-a.altitude)*t,moving:p.moving});
+    }
+    return result;
+  }
   // A conservative early-out for objects far below the horizon. It cannot
   // discard a point that becomes visible during normalized interpolation.
   const minUp=Math.sin(Math.min(0,minimum)*RAD),minSlope=Math.tan(minimum*RAD);
@@ -495,7 +507,7 @@ function radarLabelGeometry(p,choice,textWidth){
   const endX=elbowX+sx*13, textX=sx===1?endX+4:endX-4-textWidth;
   return {elbowX,elbowY,endX,textX,box:{left:textX-RADAR_LABEL_HIT_PAD,right:textX+textWidth+RADAR_LABEL_HIT_PAD,top:elbowY-10,bottom:elbowY+10}};
 }
-function drawRadarLabels(width,height,cx,cy,r,heading){
+function drawRadarLabels(width,height,cx,cy,r,heading,telescope=false){
   radarLabels=[];
   const now=performance.now();
   const dt=radarLabelLastFrame===null?0:Math.max(0,Math.min(100,now-radarLabelLastFrame));
@@ -533,7 +545,7 @@ function drawRadarLabels(width,height,cx,cy,r,heading){
     function blocked(box,tolerance=0){return cells(box,key=>(occupied.get(key)||[]).some(b=>Math.min(box.right,b.right)-Math.max(box.left,b.left)>tolerance&&Math.min(box.bottom,b.bottom)-Math.max(box.top,b.top)>tolerance));}
     function outside(b){return b.left<3||b.right>width-3||b.top<3||b.bottom>height-3;}
     for(const p of drawn){const m=Math.max(6,p.markerExtent+1);reserve({left:p.x-m,right:p.x+m,top:p.y-m,bottom:p.y+m});}
-    for(const a of [0,90,180,270]){const x=cx+(r+16)*Math.sin((a-heading)*RAD),y=cy-(r+16)*Math.cos((a-heading)*RAD);reserve({left:x-9,right:x+9,top:y-9,bottom:y+9});}
+    if(!telescope)for(const a of [0,90,180,270]){const x=cx+(r+16)*Math.sin((a-heading)*RAD),y=cy-(r+16)*Math.cos((a-heading)*RAD);reserve({left:x-9,right:x+9,top:y-9,bottom:y+9});}
     const ordered=[...active.values()].sort((a,b)=>Number(b.isSelected)-Number(a.isSelected)||Number(Boolean(b.state.choice))-Number(Boolean(a.state.choice))||(a.state.shownSince-b.state.shownSince||0)||String(a.p.s.id).localeCompare(String(b.p.s.id)));
     // Existing labels keep their absolute offsets. Older labels have priority.
     for(const {p,state} of ordered){
@@ -584,11 +596,11 @@ function drawRadarLabels(width,height,cx,cy,r,heading){
   }
   ctx.restore();
 }
-function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height||!radarRadius(width,height))return;const dpr=Math.min(window.devicePixelRatio||1,2);if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);const cx=width/2,cy=height/2,r=radarRadius(width,height);ctx.fillStyle='#0b1520';ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#294353';ctx.lineWidth=1;ctx.font='11px ui-monospace,monospace';ctx.fillStyle='#7794a8';ctx.textAlign='left';const heading=compass.heading();for(const fraction of [1,2/3,1/3]){const rr=r*fraction;ctx.beginPath();ctx.arc(cx,cy,rr,0,Math.PI*2);ctx.stroke();}for(let a=0;a<360;a+=30){const t=(a-heading)*RAD;ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+r*Math.sin(t),cy-r*Math.cos(t));ctx.stroke();}ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#a9c0d1';ctx.font='bold 13px system-ui';for(const [a,label] of [[0,'N'],[90,'E'],[180,'S'],[270,'W']])ctx.fillText(label,cx+(r+16)*Math.sin((a-heading)*RAD),cy-(r+16)*Math.cos((a-heading)*RAD));ctx.font='10px system-ui';drawn=[];sound.updateMeters(performance.now());
+function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height||!radarRadius(width,height))return;const dpr=Math.min(window.devicePixelRatio||1,2);if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);const cx=width/2,cy=height/2,r=radarRadius(width,height);ctx.fillStyle='#0b1520';ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#294353';ctx.lineWidth=1;ctx.font='11px ui-monospace,monospace';ctx.fillStyle='#7794a8';ctx.textAlign='left';const pose=compass.pose(),heading=pose?0:compass.heading();for(const fraction of [1,2/3,1/3]){const rr=r*fraction;ctx.beginPath();ctx.arc(cx,cy,rr,0,Math.PI*2);ctx.stroke();}for(let a=0;a<360;a+=30){const t=(a-heading)*RAD;ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+r*Math.sin(t),cy-r*Math.cos(t));ctx.stroke();}ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#a9c0d1';ctx.font='bold 13px system-ui';if(!pose)for(const [a,label] of [[0,'N'],[90,'E'],[180,'S'],[270,'W']])ctx.fillText(label,cx+(r+16)*Math.sin((a-heading)*RAD),cy-(r+16)*Math.cos((a-heading)*RAD));ctx.font='10px system-ui';drawn=[];sound.updateMeters(performance.now());
   // Clip only the satellite markers (including their glow and selection ring).
   // The center may travel outside the circle while a portion is still visible.
   ctx.save();ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.clip();
-  for(const s of positionsAt(Date.now(),radarAngularMargin(RADAR_DRAW_MARGIN_PX,r))){const rr=r*(90-s.el)/(fov/2),t=(s.az-heading)*RAD,x=cx+rr*Math.sin(t),y=cy-rr*Math.cos(t);
+  for(const s of positionsAt(Date.now(),radarAngularMargin(RADAR_DRAW_MARGIN_PX,r),fov,pose)){const rr=r*(90-s.el)/(fov/2),t=(s.az-heading)*RAD,x=cx+rr*Math.sin(t),y=cy-rr*Math.cos(t);
     const meter=sound.markerLevel(s.id);
     const {radius:markerRadius,extent:markerExtent,bloomRadius,bloomAlpha,coreAlpha}=
       SatelliteSoundMath.markerAppearance(s.moving,s.id===selected,meter);
@@ -600,7 +612,7 @@ function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!wi
     if(s.id===selected){ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.beginPath();ctx.arc(x,y,markerRadius+4,0,Math.PI*2);ctx.stroke();}
     ctx.restore();}
   ctx.restore(); // End circular clipping before drawing other UI.
-  drawRadarLabels(width,height,cx,cy,r,heading);
+  drawRadarLabels(width,height,cx,cy,r,heading,Boolean(pose));
   if(!records.length){ctx.fillStyle='#93a8bb';ctx.fillText(t('waiting'),cx,cy-18)}}
 let selectedRecord=null,detailCloseTimer=null;
 const detailPanel=$('detailPanel');
@@ -1108,7 +1120,7 @@ const sound=new (new URLSearchParams(location.search).get("engine")==="legacy"?S
     ensureSamples(ms);
     return positionsAt(ms,0,SatelliteSoundConfig.audioFov);
   },
-  orbit:orbitType,heading:()=>compass.heading(),displayFov:()=>fov,
+  orbit:orbitType,heading:()=>compass.telescopeEnabled?0:compass.heading(),pose:()=>compass.pose(),displayFov:()=>fov,
   button:$('soundMode'),loading:$('audioLoading'),status:$('soundStatus'),progress:$('audioProgress')
 });
 // Keep remapping independent of the Sound Mode toggle and the volume fader.

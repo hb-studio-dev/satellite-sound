@@ -5,6 +5,7 @@ global.AudioWorkletProcessor=class {constructor(){this.messages=[];this.port={po
 let Processor;global.registerProcessor=(n,p)=>Processor=p;
 require('../background-dsp.js');
 require('../sound-config.js');
+require('../telescope-math.js');
 const config=SatelliteConfig.normalize(require('./fixtures/reference-config.json'));
 const {wet}=SatelliteConfig.curves(config);
 const createProcessor=(cfg=config)=>new Processor({processorOptions:{config:cfg}});
@@ -116,4 +117,31 @@ test('worklet uses custom display and audio FOV, volume and reverb settings',()=
   assert.ok(Math.abs(p.voices.get('long').goal-.2)<1e-12);
   assert.ok(Math.abs(p.voices.get('long').wet-.75)<1e-12);
   assert.ok(!p.voices.has('short-out'));assert.ok(!p.voices.has('long-out'));
+});
+
+test('Telescope Mode selects satellites below the horizon and restores zenith candidates on OFF',()=>{
+  const p=createProcessor();setup(p);
+  const {basis,quaternion}=SatelliteTelescope;
+  const sample=(id,e,n,u)=>{
+    const point={ms:1000,e,n,u,alt:1000};
+    return {rec:{id,orbit:'other'},prev:point,next:point};
+  };
+  const north=sample('north',0,1,0),south=sample('south',0,-1,0);
+  const up=sample('up',0,0,1),down=sample('down',0,0,-1);
+  const right=sample('right',Math.sin(.15),Math.cos(.15),0);
+  p.records=[north,south,up,down,right];
+  p.candidates=new Set([up]);
+  send(p,{type:'control',heading:0,fov:40,pose:basis(quaternion(0,0,0))});
+  p.control(1000);
+  assert.deepEqual([...p.voices.keys()],['down']);
+  send(p,{type:'control',heading:0,fov:40,pose:basis(quaternion(0,90,0))});
+  p.control(1000);
+  assert.deepEqual([...p.voices.keys()],['north','right']);
+  assert.ok(Math.abs(p.voices.get('right').az-90)<1e-8);
+  send(p,{type:'control',heading:0,fov:40,pose:basis(quaternion(0,180,0))});
+  p.control(1000);
+  assert.deepEqual([...p.voices.keys()],['up']);
+  send(p,{type:'control',heading:0,fov:40,pose:null});
+  p.control(1000);
+  assert.deepEqual([...p.voices.keys()],['up']);
 });
