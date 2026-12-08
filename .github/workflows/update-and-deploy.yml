@@ -13,6 +13,7 @@ on:
       - vendor/**
       - audio/**
       - generate_audio_manifest.py
+      - generate_orbits.cjs
       - build_pr_previews.py
       - satellites.csv
       - update_satellites.py
@@ -77,9 +78,8 @@ jobs:
     # artifacts, or caches; only the trusted main builder reads static Git blobs.
     if: >-
       !cancelled() &&
-      (needs.update_orbits.result == 'success' || needs.update_orbits.result == 'skipped') &&
+      (needs.update_orbits.result == 'success' || needs.update_orbits.result == 'skipped' || needs.update_orbits.result == 'failure') &&
       github.ref == 'refs/heads/main' &&
-      (github.event_name != 'schedule' || vars.CELESTRAK_ENABLED == 'true') &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.event == 'pull_request' &&
         github.event.workflow_run.conclusion == 'success' &&
@@ -108,6 +108,15 @@ jobs:
             cp satellites.csv _site/
           else
             echo '::warning::No orbital CSV yet. Enable approved data access and run the workflow.'
+          fi
+      - name: Generate shared orbital predictions
+        # Use the last validated CSV even when upstream updates are disabled or paused.
+        run: |
+          if [ -f _site/satellites.csv ]; then
+            if ! node generate_orbits.cjs _site/satellites.csv _site/orbit-data; then
+              rm -rf _site/orbit-data
+              echo '::warning::Orbital prediction generation failed; clients will calculate locally.'
+            fi
           fi
       - name: Build trusted PR previews
         env:

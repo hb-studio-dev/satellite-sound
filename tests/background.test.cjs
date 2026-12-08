@@ -6,6 +6,7 @@ let Processor;global.registerProcessor=(n,p)=>Processor=p;
 require('../background-dsp.js');
 require('../sound-config.js');
 require('../background-telescope-math.js');
+require('../background-orbits.js');
 const config=SatelliteConfig.normalize(require('./fixtures/reference-config.json'));
 const {wet}=SatelliteConfig.curves(config);
 const createProcessor=(cfg=config)=>new Processor({processorOptions:{config:cfg}});
@@ -148,4 +149,20 @@ test('Telescope Mode moves the virtual observer, retains fixed audio FOV and res
   send(p,{type:'control',heading:0,fov:40,pose:null});
   p.control(1000);
   assert.deepEqual([...p.voices.keys()],['up']);assert.equal(p.virtualFrame,null);
+});
+
+test('cached ECF coordinates avoid SGP4 while hidden and expired data falls back seamlessly',()=>{
+  const p=createProcessor();setup(p);
+  const records=catalog().slice(0,50),{CHUNK,FRAMES}=SatelliteOrbits;
+  const start=Date.parse('2026-12-08T00:00:00Z');
+  send(p,{type:'records-begin'});send(p,{type:'records-chunk',records});send(p,{type:'records-end'});
+  // Fixed valid ECF coordinates (test the source selection, not orbital accuracy).
+  const data=new Float32Array(FRAMES*records.length*3);
+  for(let i=0;i<data.length;i+=3){data[i]=4000;data[i+1]=3000;data[i+2]=5000;}
+  send(p,{type:'orbit-data',starts:[start],blocks:[{start,data}]});
+  send(p,{type:'visibility',visible:false});
+  do{p.advanceOrbit(start);}while(p.pass);assert.equal(p.predictions,records.length);assert.equal(p.propagations,0);
+  do{p.advanceOrbit(start+CHUNK+1000);}while(p.pass);assert.ok(p.propagations>0);
+  send(p,{type:'records-begin'});send(p,{type:'records-chunk',records});send(p,{type:'records-end'});
+  assert.equal(p.orbitBlocks.length,0);
 });

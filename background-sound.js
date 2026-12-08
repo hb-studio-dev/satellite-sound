@@ -11,8 +11,8 @@
   class SatelliteBackgroundSound extends Base {
     constructor(options){
       super(options);
-      this.getRecords=options.getRecords;this.getObserver=options.getObserver;this.pose=options.pose??(()=>null);
-      this.lastRecords=null;this.lastObserver=null;this.sentHeading=NaN;this.hiddenStart=null;
+      this.getOrbitData=options.getOrbitData;this.getRecords=options.getRecords;this.getObserver=options.getObserver;this.pose=options.pose??(()=>null);
+      this.lastRecords=null;this.lastOrbitData=null;this.lastObserver=null;this.sentHeading=NaN;this.hiddenStart=null;
       this.intervals=[];this.syncTimer=null;this.lastTelemetry=null;this.snapshotId=0;
       this.pendingInterval=null;
       this.debug=new URLSearchParams(location.search).get('debug')==='1';
@@ -33,7 +33,7 @@
       if(!this.debugText)return;
       const t=this.lastTelemetry,i=this.intervals.at(-1);
       const lines=['Context: '+(this.ctx?.state||'not started'),'AudioSession: '+(navigator.audioSession?.type||'unavailable')];
-      if(t)lines.push('Audio: '+t.seconds.toFixed(1)+' s | Sources: '+t.events,'50ms updates: '+t.positionUpdates,'SGP4: '+t.propagations+' | Catalog: '+t.catalog,'Voices: '+t.voices+' | Sweep: '+t.passMs+' ms','Max process gap: '+t.maxGap+' ms | >500ms: '+t.gaps);
+      if(t)lines.push('Audio: '+t.seconds.toFixed(1)+' s | Sources: '+t.events,'50ms updates: '+t.positionUpdates,'SGP4: '+t.propagations+' | Precomputed: '+(t.predictions||0)+' | Catalog: '+t.catalog,'Voices: '+t.voices+' | Sweep: '+t.passMs+' ms','Max process gap: '+t.maxGap+' ms | >500ms: '+t.gaps);
       if(i)lines.push('—— Last hidden interval ——','Hidden: '+((i.show-i.hide)/1000).toFixed(1)+' s',i.result||'Waiting for fresh worklet report…');
       this.debugText.textContent=lines.join('\n');
     }
@@ -109,7 +109,7 @@
       return bank;
     }
     async setupBackground(){
-      await this.ctx.audioWorklet.addModule('./background-processor.js?v=telescope-5');
+      await this.ctx.audioWorklet.addModule('./background-processor.js?v=ephemeris-1');
       const rate=this.ctx.sampleRate;
       const bank=rate===48000&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx);
       const node=new AudioWorkletNode(this.ctx,'satellite-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2],processorOptions:{config:CFG}});
@@ -181,7 +181,7 @@
         clearTimeout(this.stopTimer);
         if(this.hasPlayed)this.resetReverb();
         this.hasPlayed=true;this.active=true;this.button.setAttribute('aria-pressed','true');
-        this.lastRecords=null;this.lastObserver=null;this.sentHeading=NaN;this.hiddenStart=null;this.pendingInterval=null;
+        this.lastRecords=null;this.lastOrbitData=null;this.lastObserver=null;this.sentHeading=NaN;this.hiddenStart=null;this.pendingInterval=null;
         this.sync(true);this.worklet.port.postMessage({type:'visibility',visible:!document.hidden});
         const now=this.ctx.currentTime;this.output.gain.cancelScheduledValues(now);this.output.gain.setValueAtTime(1,now);
         this.worklet.port.postMessage({type:'start'});
@@ -200,7 +200,15 @@
         for(let i=0;i<records.length;i+=256){
           this.worklet.port.postMessage({type:'records-chunk',records:records.slice(i,i+256).map(r=>({id:r.id,satrec:r.satrec,orbit:this.orbit(r)}))});
         }
-        this.worklet.port.postMessage({type:'records-end'});
+        this.worklet.port.postMessage({type:'records-end'});this.lastOrbitData=null;this.sentOrbitBlocks=null;
+      }
+      const blocks=this.getOrbitData?.();
+      if(blocks&&blocks!==this.lastOrbitData){
+        this.lastOrbitData=blocks;
+        // Send only changes. Transfer new buffers (the radar keeps its own copy).
+        const fresh=blocks.filter(b=>!this.sentOrbitBlocks?.includes(b)).map(b=>({start:b.start,data:b.data.slice()}));
+        this.worklet.port.postMessage({type:'orbit-data',starts:blocks.map(b=>b.start),blocks:fresh},fresh.map(b=>b.data.buffer));
+        this.sentOrbitBlocks=blocks;
       }
       if(obs&&obs!==this.lastObserver){this.lastObserver=obs;this.worklet.port.postMessage({type:'observer',observer:obs});}
       const h=this.heading(),f=this.displayFov(),pose=this.pose();
