@@ -175,12 +175,10 @@ main .work-credit{padding:0 5px max(0px,env(safe-area-inset-bottom))}
 .permission-top h2{font-size:20px;line-height:1.4;margin:4px 0 12px;font-weight:500}
 #permissionClose{flex:none;width:36px;height:36px;padding:0;font-size:22px;line-height:1}
 #permissionReason{color:var(--ink);margin:0 0 14px}
-#permissionPlatform{display:block;color:var(--accent);font-size:12px;letter-spacing:.04em}
 #permissionSteps{margin:12px 0 16px;padding-left:1.5em;display:grid;gap:10px}
 #permissionNote{font-size:12px;margin:10px 0 18px}
 .permission-actions{display:flex;flex-wrap:wrap;gap:8px}
 .permission-actions button{flex:1 1 auto;min-height:44px}
-#permissionHelp a{font-size:12px;display:inline-block;margin-top:12px}
 @media(max-width:420px){#permissionHelp{padding:18px}}
 
 </style>
@@ -238,11 +236,9 @@ Observer coordinates are not sent to the orbital data provider.
 <dialog id="permissionHelp" aria-labelledby="permissionTitle" aria-describedby="permissionReason">
   <div class="permission-top"><div><div class="eyebrow">SATELLITONE</div><h2 id="permissionTitle"></h2></div><button type="button" id="permissionClose" aria-label="Close">×</button></div>
   <p id="permissionReason"></p>
-  <span id="permissionPlatform"></span>
   <ol id="permissionSteps"></ol>
   <p id="permissionNote"></p>
   <div class="permission-actions"><button type="button" class="primary" id="permissionRetry" autofocus></button><button type="button" id="permissionDismiss"></button></div>
-  <a id="permissionDocs" target="_blank" rel="noopener noreferrer" hidden></a>
 </dialog>
 <script src="./permission-help.js"></script>
 <script type="module">

@@ -4,15 +4,9 @@
   'use strict';
   const $=id=>document.getElementById(id);
   function platform(ua=navigator.userAgent,touch=navigator.maxTouchPoints){
-    const ios=/iPhone|iPad|iPod/i.test(ua)||(/Macintosh/i.test(ua)&&touch>1);
-    const android=/Android/i.test(ua);
-    const inApp=/Instagram|FBAN|FBAV|Line\/|; wv\)/i.test(ua);
-    if(inApp)return 'inApp';
-    if(ios)return /CriOS|FxiOS|EdgiOS|Brave/i.test(ua)?'iosOther':'ios';
-    if(android)return /Firefox/i.test(ua)?'androidOther':'android';
-    if(/Firefox/i.test(ua))return 'firefox';
-    if(/Chrome|Chromium|Edg|Brave|OPR/i.test(ua))return 'chromium';
-    if(/Safari/i.test(ua)&&/Macintosh/i.test(ua))return 'macSafari';
+    if(/Instagram|FBAN|FBAV|Line\/|; wv\)/i.test(ua))return 'inApp';
+    if(/iPhone|iPad|iPod/i.test(ua)||(/Macintosh/i.test(ua)&&touch>1))return 'ios';
+    if(/Android/i.test(ua))return 'android';
     return 'other';
   }
   const labels={ja:'権限の設定',en:'Permission help','zh-Hans':'权限设置','zh-Hant':'權限設定',ko:'권한 설정',fr:'Autorisations',de:'Berechtigungen',es:'Permisos',pt:'Permissões',it:'Autorizzazioni',ru:'Разрешения'};
@@ -28,7 +22,7 @@
       insecure:'位置情報・モーションセンサーは安全な接続が必要です。HTTPSの公開ページを開いてください。',
       unsupportedLocation:'このブラウザでは位置情報を利用できません。対応するブラウザで開いてください。',
       unsupportedCompass:'このブラウザではコンパスを利用できません。対応するセンサーを搭載したスマートフォンでお試しください。',
-      retry:'設定後に再試行',dismiss:'閉じる',docs:'ブラウザの公式ヘルプ',
+      retry:'設定後に再試行',dismiss:'閉じる',
       locationNote:'位置情報は頭上の衛星を計算するために使用し、軌道データの配信元には送信しません。',
       compassNote:'コンパスは任意です。許可しなくても北を上にした表示と音を楽しめます。',
       lastLocation:'この画面に戻り、「設定後に再試行」を押します。必要に応じてページを再読み込みしてください。',
@@ -47,7 +41,7 @@
       insecure:'Location and motion sensors require a secure connection. Open the HTTPS version of the site.',
       unsupportedLocation:'Location is not available in this browser. Open the site in a supported browser.',
       unsupportedCompass:'Compass access is not available in this browser. Try a phone with supported orientation sensors.',
-      retry:'Try again after changing settings',dismiss:'Close',docs:'Official browser help',
+      retry:'Try again after changing settings',dismiss:'Close',
       locationNote:'Your location is used to calculate the satellites above you and is not sent to the orbital data provider.',
       compassNote:'Compass Mode is optional. You can still enjoy the north-up display and sound without it.',
       lastLocation:'Return here and select Try again. Reload the page if necessary.',
@@ -58,40 +52,20 @@
     }
   };
   const guides={
-    ios:{name:'iPhone / iPad · Safari',docs:'https://support.apple.com/guide/iphone/browse-the-web-privately-iphb01fc3c85/ios',
-      ja:['アドレスバーのページメニューから「Webサイトの設定」を開き、位置情報を「許可」または「確認」に変更します。','端末の「設定」→「プライバシーとセキュリティ」→「位置情報サービス」をオンにし、SafariのWebサイトの位置情報を許可します。'],
-      en:['Open the page menu in Safari, then Website Settings. Set Location to Allow or Ask.','In Settings → Privacy & Security → Location Services, enable location services and allow location for Safari Websites.'],
-      motionJa:['Safariでこのページを開き、Compass Modeでモーションと方向へのアクセスを求められたら許可します。'],
-      motionEn:['Open this page in Safari and allow motion and orientation access when Compass Mode requests it.']},
-    iosOther:{name:'iPhone / iPad · Browser',
-      ja:['ブラウザのサイト情報・権限設定で位置情報を許可します。','端末の「設定」→「プライバシーとセキュリティ」→「位置情報サービス」から利用中のブラウザに位置情報を許可します。'],
-      en:['Check this site’s permissions in your browser and allow location access.','In Settings → Privacy & Security → Location Services, allow location access for your browser.'],
-      motionJa:['利用中のブラウザでモーション・方向の許可を確認してください。利用できない場合はSafariで開いてお試しください。'],
-      motionEn:['Check motion and orientation access in your browser. If unavailable, open this page in Safari.']},
-    android:{name:'Android · Chrome / Chromium',docs:'https://support.google.com/chrome/answer/114662?co=GENIE.Platform%3DAndroid',
-      ja:['アドレスバー左側のサイト情報、またはブラウザの「設定」→「サイトの設定」から、位置情報を許可します。','Androidの「設定」→「位置情報」をオンにし、「アプリ」→利用中のブラウザ→「権限」から位置情報を許可します。'],
-      en:['From the site information icon or browser Settings → Site settings, allow Location for this site.','Turn on Android Location, then allow Location in Settings → Apps → your browser → Permissions.'],
-      motionJa:['ブラウザの「設定」→「サイトの設定」→「モーションセンサー」があれば、許可に変更します。'],
-      motionEn:['In browser Settings → Site settings, allow Motion sensors if that option is available.']},
-    androidOther:{name:'Android · Firefox',
-      ja:['アドレスバーのサイト情報・権限設定で位置情報の拒否を解除します。','Androidの「設定」→「位置情報」と、利用中のブラウザのアプリ権限を確認します。'],
-      en:['Open site information or permissions in the address bar and clear any location block.','Check Android Location and location permission for your browser in device settings.']},
-    chromium:{name:'Chrome / Edge / Brave',
-      docs:'https://support.google.com/chrome/answer/114662',
-      ja:['アドレスバー左側のサイト情報アイコンを押し、「サイトの設定」を開きます。位置情報を「許可」に変更します。','PCのシステム設定で位置情報サービスとブラウザの位置情報アクセスを有効にします。'],
-      en:['Open the site information icon to the left of the address bar, then Site settings. Set Location to Allow.','Check that location services and browser location access are enabled in your operating system.']},
-    firefox:{name:'Firefox',docs:'https://support.mozilla.org/kb/site-permissions-panel',
-      ja:['アドレスバーの権限アイコンを開き、位置情報の拒否を解除します。必要に応じて「設定」→「プライバシーとセキュリティ」→「許可設定」を確認します。','PCのシステム設定で位置情報を有効にします。'],
-      en:['Open the permissions icon in the address bar and clear the location block. If necessary, check Settings → Privacy & Security → Permissions.','Enable location services in your operating system.']},
-    macSafari:{name:'macOS · Safari',docs:'https://support.apple.com/guide/safari/customize-settings-for-each-website-ibrw7f78f7fe/mac',
-      ja:['Safariの「設定」→「Webサイト」→「位置情報」から、このサイトを「許可」または「確認」に変更します。','「システム設定」→「プライバシーとセキュリティ」→「位置情報サービス」でSafariを許可します。'],
-      en:['Open Safari → Settings → Websites → Location and set this website to Allow or Ask.','In System Settings → Privacy & Security → Location Services, allow Safari.']},
-    inApp:{name:'In-app browser',
-      ja:['SNSやメッセージアプリ内のブラウザではセンサーが利用できない場合があります。メニューからSafariやChromeなどの外部ブラウザで開いてください。'],
-      en:['In-app browsers may restrict sensors. Use the app menu to open this site in Safari, Chrome or another regular browser.']},
-    other:{name:'Browser',
-      ja:['サイト情報またはブラウザの権限設定で、このサイトの位置情報を許可します。','OSの設定で位置情報サービスとブラウザの権限を確認します。'],
-      en:['Allow location for this site in the browser’s site information or permission settings.','Check location services and browser permissions in your device settings.']}
+    ios:{
+      ja:['ブラウザのサイト情報・Webサイトの設定などから、このサイトの位置情報を許可します。','端末の「設定」→「プライバシーとセキュリティ」→「位置情報サービス」をオンにし、利用中のブラウザの位置情報アクセスを許可します。'],
+      en:['Open your browser’s site information or website settings and allow location access for this site.','In Settings → Privacy & Security → Location Services, enable location services and allow location access for the browser you are using.'],
+      motionJa:['利用中のブラウザのサイト設定で、モーションセンサーや方向へのアクセスが制限されていないか確認してください。'],
+      motionEn:['Check your browser’s site settings for any restrictions on motion and orientation access.']},
+    android:{
+      ja:['アドレスバーのサイト情報、またはブラウザのサイト設定から、このサイトの位置情報を許可します。','Androidの「設定」→「位置情報」をオンにし、「アプリ」→利用中のブラウザ→「権限」から位置情報を許可します。'],
+      en:['From the address bar’s site information or your browser’s site settings, allow location access for this site.','Turn on Android Location, then allow Location in Settings → Apps → your browser → Permissions.']},
+    inApp:{
+      ja:['SNSやメッセージアプリ内のブラウザでは必要な権限が制限される場合があります。アプリのメニューから通常利用している外部ブラウザでこのページを開いてください。'],
+      en:['In-app browsers may restrict the required permissions. Use the app menu to open this page in your regular external browser.']},
+    other:{
+      ja:['サイト情報または利用中のブラウザの権限設定で、このサイトの位置情報を許可します。','端末の設定で位置情報サービスを有効にし、利用中のブラウザに位置情報へのアクセスを許可します。'],
+      en:['Allow location for this site in the site information or permission settings of the browser you are using.','Enable location services in your device settings and allow location access for your browser.']}
   };
   window.SatellitePermissionHelp=class {
     constructor({language,retry}){
@@ -148,7 +122,6 @@
       const suffix=kind==='location'?'Location':'Compass';
       $('permissionTitle').textContent=c[kind];
       $('permissionReason').textContent=c[reason==='insecure'?'insecure':reason+suffix]||c['unavailable'+suffix];
-      $('permissionPlatform').textContent=g.name;
       let steps;
       if(reason==='insecure')steps=[c.secureStep];
       else if(kind==='location')steps=[...g[locale],c.lastLocation];
@@ -160,9 +133,6 @@
       $('permissionNote').textContent=c[kind+'Note'];
       $('permissionRetry').textContent=c.retry;$('permissionDismiss').textContent=c.dismiss;
       $('permissionClose').setAttribute('aria-label',c.dismiss);
-      const docs=$('permissionDocs');
-      docs.hidden=kind!=='location'||!g.docs;
-      docs.textContent=c.docs;if(!docs.hidden)docs.href=g.docs;
     }
   };
 })();
