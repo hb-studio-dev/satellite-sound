@@ -1,8 +1,7 @@
 {
   "view": {
     "displayFovDeg": 40,
-    "audioFovDeg": 65,
-    "telescopeReferenceAltitudeKm": 550
+    "audioFovDeg": 65
   },
   "reverb": {
     "irPath": "./audio/st-marys-phase2.flac"

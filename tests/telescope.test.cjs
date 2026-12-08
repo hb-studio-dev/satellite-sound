@@ -70,24 +70,27 @@ test('denied permission and missing pose do not leave partial mode enabled; retr
   await missing.compass.retry();missing.event({});assert.equal(missing.compass.telescopeEnabled,true);
 });
 
-test('radar and legacy audio view use the same adaptive nadir FOV scale',()=>{
+test('radar and legacy audio use the same fixed-angle virtual observer',()=>{
   const html=fs.readFileSync(__dirname+'/../index.html','utf8');
   const source=html.slice(html.indexOf('function interpolate(p,t)'),html.indexOf('function tick(){'));
-  const sample=(id,e,n,u)=>{
-    const a={rec:{id},e,n,u,range:100,altitude:500};
+  const observer={latitude:0,longitude:0,height:0};
+  const sample=(id,beta,angle=0)=>{
+    const frame=SatelliteTelescope.virtualFrame(basis(quaternion(0,beta,0)),observer),theta=angle*Math.PI/180;
+    const [x,y,z]=frame.origin.map((v,i)=>v+550*(frame.forward[i]*Math.cos(theta)+frame.right[i]*Math.sin(theta)));
+    const range=Math.hypot(x-6378.137,y,z);
+    const a={rec:{id},x,y,z,e:y/range,n:z/range,u:(x-6378.137)/range,range,altitude:550};
     return {a,b:{...a},moving:false};
   };
-  const theta=.65*Math.PI/180;
-  const scope={SatelliteTelescope,SatelliteSoundConfig:{telescopeReferenceAltitudeKm:550},Math,DEG:180/Math.PI,RAD:Math.PI/180,fov:40,compass:{pose:()=>null},
+  const scope={SatelliteTelescope,observer,Math,DEG:180/Math.PI,RAD:Math.PI/180,fov:40,compass:{pose:()=>null},
     sampleStart:{ms:0},sampleEnd:{ms:1000},
-    pairs:[sample('zenith',0,0,1),sample('nadir',0,0,-1),sample('lower-right',Math.sin(theta),0,-Math.cos(theta)),sample('north',0,1,0)]};
+    pairs:[sample('zenith',180),sample('nadir',0),sample('lower-right',0,15),sample('outside-display',0,25),sample('north',90)]};
   vm.createContext(scope);vm.runInContext(source,scope);
   assert.equal(scope.positionsAt(500).map(s=>s.id).join(','),'zenith');
   const frame=basis(quaternion(0,0,0));
   const result=scope.positionsAt(500,0,40,frame);
   assert.equal(result.map(s=>s.id).join(','),'nadir,lower-right');
-  near(result[1].el,90-.65/SatelliteTelescope.fovScale(frame,40));near(result[1].az,90);
-  assert.equal(scope.positionsAt(500,0,20,frame).map(s=>s.id).join(','),'nadir');
+  near(result[1].el,75);near(result[1].az,90);near(result[0].range,550);
+  assert.equal(scope.positionsAt(500,0,65,frame).map(s=>s.id).join(','),'nadir,lower-right,outside-display');
 });
 
 // Convert an actual optical-axis roll to the W3C canonical Euler ranges.
@@ -146,50 +149,40 @@ test('alternating absolute and relative sensor streams cannot change the chosen 
   assert.ok(app.compass.pose().forward[0]<-.999);
 });
 
-test('adaptive FOV is continuous, monotonic, independent of roll, and restores original zenith range',()=>{
-  const {fovScale}=SatelliteTelescope;
-  near(fovScale(null,40),1);
-  let previous=0;
-  for(let beta=0;beta<=180;beta++){
-    const pose=basis(quaternion(0,beta,0)),scale=fovScale(pose,40);
-    assert.ok(scale>=previous-1e-12&&scale<=1);
-    if(beta)assert.ok(scale-previous<.02);
-    near(fovScale(basis(quaternion(0,beta,0),90),40),scale);
-    previous=scale;
+test('virtual observer follows phone zenith on WGS84 and is roll invariant',()=>{
+  const sat=require('../vendor/satellite.min.js'),obs={latitude:35*Math.PI/180,longitude:139*Math.PI/180,height:.1};
+  const actual=sat.geodeticToEcf(obs);
+  for(const beta of [0,30,90,120,180]){
+    const pose=basis(quaternion(0,beta,0)),frame=SatelliteTelescope.virtualFrame(pose,obs);
+    const expected=sat.geodeticToEcf(frame.observer);
+    assert.ok(Math.hypot(frame.origin[0]-expected.x,frame.origin[1]-expected.y,frame.origin[2]-expected.z)<1e-6);
+    near(Math.hypot(...frame.forward),1);near(Math.hypot(...frame.right),1);
+    vector(SatelliteTelescope.virtualFrame(basis(quaternion(0,beta,0),90),obs).origin,frame.origin);
+    const satellite=frame.origin.map((v,i)=>v+550*frame.forward[i]);
+    const delta=satellite.map((v,i)=>v-frame.origin[i]);
+    near(project(...delta,frame).a,0);
   }
-  near(previous,1);
-  const nadir=basis(quaternion(0,0,0)),scale=fovScale(nadir,40);
-  assert.ok(40*scale>1.65&&40*scale<1.8);
-  assert.ok(40*fovScale(basis(quaternion(0,90,0)),40)>5);
-  const edge=20*scale*Math.PI/180,point=[Math.sin(edge),0,-Math.cos(edge)];
-  near(project(...point,nadir,scale).a,40);
-  assert.ok(inside(...point,nadir,Math.cos(edge)));
-  assert.ok(!inside(...point,nadir,Math.cos(edge*.99)));
+  const up=SatelliteTelescope.virtualFrame(basis(quaternion(0,180,0)),obs);
+  assert.ok(Math.hypot(up.origin[0]-actual.x,up.origin[1]-actual.y,up.origin[2]-actual.z)<1e-6);
+  const down=SatelliteTelescope.virtualFrame(basis(quaternion(0,0,0)),obs);
+  vector(down.origin,up.origin.map(v=>-v));
+  const equator={latitude:0,longitude:0,height:0};
+  const horizontal=SatelliteTelescope.virtualFrame(basis(quaternion(0,90,0)),equator);
+  near(horizontal.observer.latitude,Math.PI/2);
+  assert.ok(horizontal.origin.every(Number.isFinite));
 });
-// Measure the actual spherical shell patch with the area of a triangulated
-// spherical polygon, independently of the Jacobian used by fovScale.
-test('adaptive zoom keeps reference LEO footprint area approximately constant at every elevation',()=>{
-  const dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
-  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
-  const R=6371,S=R+550;
-  const shell=d=>{
-    const t=-R*d[2]+Math.sqrt(S*S-R*R*(1-d[2]*d[2]));
-    return [t*d[0]/S,t*d[1]/S,(R+t*d[2])/S];
-  };
-  const area=(pose,full)=>{
-    const half=full*Math.PI/360,center=shell(pose.forward);
-    const points=Array.from({length:128},(_,i)=>{
-      const a=i*2*Math.PI/128;
-      return shell(pose.forward.map((x,j)=>x*Math.cos(half)+Math.sin(half)*(pose.right[j]*Math.cos(a)+pose.up[j]*Math.sin(a))));
-    });
-    return points.reduce((sum,a,i)=>{
-      const b=points[(i+1)%points.length];
-      return sum+2*Math.atan2(Math.abs(dot(center,cross(a,b))),1+dot(center,a)+dot(a,b)+dot(b,center));
-    },0);
-  };
-  const target=area(basis(quaternion(0,180,0)),40);
-  for(let beta=0;beta<=180;beta+=5){
-    const pose=basis(quaternion(0,beta,0)),actual=area(pose,40*SatelliteTelescope.fovScale(pose,40));
-    assert.ok(Math.abs(actual/target-1)<.15,`beta=${beta} ratio=${actual/target}`);
-  }
+test('adaptive stabilizer rejects jitter and follows intentional large rotations quickly',()=>{
+  const {stabilize,virtualFrame}=SatelliteTelescope,initial=quaternion(0,0,0);
+  let filtered=initial;
+  for(let i=0;i<100;i++)filtered=stabilize(filtered,quaternion(0,i%2?.2:-.2,0),16);
+  vector(filtered,initial);
+  const angle=q=>Math.atan2(Math.hypot(...q.slice(0,3)),Math.abs(q[3]))*360/Math.PI;
+  const small=stabilize(initial,quaternion(0,1,0),100);
+  assert.ok(angle(small)>0&&angle(small)<.2);
+  const large=stabilize(initial,quaternion(0,20,0),100);
+  assert.ok(angle(large)>13&&angle(large)<20);
+  const obs={latitude:0,longitude:0,height:0};
+  vector(virtualFrame(basis(filtered),obs).origin,virtualFrame(basis(initial),obs).origin);
+  for(let i=0;i<100;i++)filtered=stabilize(filtered,quaternion(0,20,0),20);
+  assert.ok(Math.abs(20-angle(filtered))<.4);
 });

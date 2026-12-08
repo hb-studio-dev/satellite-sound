@@ -21,7 +21,6 @@ Edit [config.json](config.json), push to main and reload after Pages deployment.
 | --- | --- |
 | view.displayFovDeg | Display full angle, degrees. Short is audible only within this range. |
 | view.audioFovDeg | Long audio full angle, degrees. Must exceed displayFovDeg; maximum 180°. |
-| view.telescopeReferenceAltitudeKm | Reference LEO shell altitude (100–2000 km; default 550). Telescope Mode scales both FOVs together to approximate a constant visible surface area on this shell. The zenith angles are unchanged; satellite counts vary with actual orbital distribution. |
 | reverb.irPath | IR audio file path under audio/ (FLAC or another browser-supported audio format). The current IR is already trimmed; replacing this path does not trim the new IR. |
 | short.volume.center / displayEdge | Linear amplitude gains at the center and radar edge, joined by a cosine curve. |
 | short.reverb.min / max | Wet ratio (0–1) at minAltitudeKm and maxAltitudeKm; linear interpolation/clamping. |
@@ -33,6 +32,8 @@ Edit [config.json](config.json), push to main and reload after Pages deployment.
 | long.repeatIntervalRatio.min / max | Start-to-start interval relative to preceding sample duration (0.85 = 85%). |
 | master.gain | Linear master gain before compressor, e.g. 0.1 = -20 dB. |
 | master.fadeInSeconds | Fade-in after first scheduled source, seconds. |
+
+Telescope Mode uses the same fixed display and audio angles from a virtual WGS84 observer whose zenith is the phone's optical axis. Satellite positions are cached in ECF coordinates; changing attitude does not request new data or trigger SGP4 propagation. The attitude filter holds changes up to 0.25°, and adapts from 650 ms to 80 ms for larger movements.
 
 All normalized levels and Wet ratios are 0–1 (0.15 = 15%). Dry = 1 − Wet. Angles are full angles: 40° means 20° from zenith.
 

@@ -37,24 +37,47 @@
     if(minDot>=0)return forward>=-1e-12&&forward*forward>=minDot*minDot*(e*e+n*n+u*u)-1e-12;
     return forward>=minDot*Math.hypot(e,n,u)-1e-12;
   }
-  // Approximate a constant patch of a reference LEO shell. The solid-angle
-  // to surface-area Jacobian is distance² / cos(incidence). A tangent-based
-  // conversion also accounts for the finite width of the zenith cone.
-  // Only the optical axis matters, so roll never changes the zoom.
-  function fovScale(frame,displayFov,altitudeKm=550){
-    if(!frame)return 1;
-    const R=6371,S=R+altitudeKm,u=Math.max(-1,Math.min(1,frame.forward[2]));
-    const incidence=Math.sqrt(1-(R/S)**2*(1-u*u));
-    const distance=S*incidence-R*u;
-    const half=displayFov*RAD/2;
-    return Math.min(1,Math.atan(Math.tan(half)*altitudeKm/distance*Math.sqrt(incidence))/half);
+  // Small attitude changes are held inside a 0.25° deadband. Slowly
+  // follow modest changes (650 ms); large intentional turns use 80 ms.
+  // Quaternion interpolation avoids Euler singularities and preserves roll.
+  function stabilize(a,b,dt){
+    if(!a)return b.slice();
+    const cosine=Math.min(1,Math.abs(a.reduce((sum,v,i)=>sum+v*b[i],0)));
+    const angle=2*Math.acos(cosine)*DEG;
+    if(angle<=.25||dt<=0)return a;
+    const blend=Math.max(0,Math.min(1,(angle-1)/7));
+    const tau=650+(80-650)*blend*blend*(3-2*blend);
+    return smooth(a,b,1-Math.exp(-dt/tau));
   }
-  // With zoom, express the angular radius in the original zenith FOV units.
-  // This keeps the radar, audio envelopes and HRTF spatial mapping aligned.
-  function project(e,n,u,frame,scale=1){
+  // Rotate the phone's local ENU frame into Earth-fixed (ECF) coordinates.
+  // Its optical axis is the geodetic zenith of the virtual observer.
+  // WGS84 surface normal (not a ray cast through the Earth); use the real
+  // observer's altitude so pointing straight up exactly restores the view.
+  function virtualFrame(pose,observer){
+    if(!pose||!observer)return null;
+    const lat=observer.latitude,lon=observer.longitude,height=observer.height||0;
+    const sl=Math.sin(lat),cl=Math.cos(lat),so=Math.sin(lon),co=Math.cos(lon);
+    const east=[-so,co,0],north=[-sl*co,-sl*so,cl],up=[cl*co,cl*so,sl];
+    const ecf=v=>east.map((e,i)=>e*v[0]+north[i]*v[1]+up[i]*v[2]);
+    const forward=ecf(pose.forward),right=ecf(pose.right),screenUp=ecf(pose.up);
+    const [x,y,z]=forward,flattening=1/298.257223563,e2=flattening*(2-flattening);
+    const N=6378.137/Math.sqrt(1-e2*z*z);
+    const origin=[(N+height)*x,(N+height)*y,(N*(1-e2)+height)*z];
+    return {forward,right,up:screenUp,origin,observer:{latitude:Math.atan2(z,Math.hypot(x,y)),longitude:Math.atan2(y,x),height}};
+  }
+  // Compute apparent satellite motion from the same (fixed for this sample
+  // pair) virtual observer, not from movement of the user's phone.
+  function movingAt(a,b,frame){
+    const [ox,oy,oz]=frame.origin;
+    const ax=a.x-ox,ay=a.y-oy,az=a.z-oz,bx=b.x-ox,by=b.y-oy,bz=b.z-oz;
+    const al=Math.hypot(ax,ay,az),bl=Math.hypot(bx,by,bz);
+    if(!(al>0&&bl>0))return false;
+    return (ax/al-bx/bl)**2+(ay/al-by/bl)**2+(az/al-bz/bl)**2>1e-8;
+  }
+  function project(e,n,u,frame){
     const v=[e,n,u],x=dot(v,frame.right),y=dot(v,frame.up),z=dot(v,frame.forward);
-    const angle=Math.atan2(Math.hypot(x,y),z)*DEG/scale;
+    const angle=Math.atan2(Math.hypot(x,y),z)*DEG;
     return {az:(Math.atan2(x,y)*DEG+360)%360,el:90-angle,a:2*angle};
   }
-  globalThis.SatelliteTelescope={quaternion,smooth,basis,inside,project,fovScale};
+  globalThis.SatelliteTelescope={quaternion,smooth,basis,inside,project,stabilize,virtualFrame,movingAt};
 })();

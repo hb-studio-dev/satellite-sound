@@ -227,8 +227,8 @@ Observer coordinates are not sent to the orbital data provider.
 </div>
 </main>
 <div id="audioLoading" role="status" aria-live="polite"><div><span>Loading audio…</span><progress id="audioProgress" max="44"></progress></div></div>
-<script src="./background-telescope-math.js?v=2"></script>
-<script src="./compass.js?v=telescope-3"></script>
+<script src="./background-telescope-math.js?v=3"></script>
+<script src="./compass.js?v=telescope-5"></script>
 <script src="./background-dsp.js?v=remap-2"></script>
 <dialog id="satLightbox" aria-label="Satellite image">
 <button id="closeSatLightbox" type="button" aria-label="閉じる" autofocus>×</button>
@@ -246,14 +246,14 @@ Observer coordinates are not sent to the orbital data provider.
 </dialog>
 <script src="./permission-help.js"></script>
 <script type="module">
-import './sound-config.js?v=config-2';
+import './sound-config.js?v=config-3';
 // Load one JSON snapshot before creating either engine or enabling Listen.
 try{
   const response=await fetch('./config.json',{cache:'no-cache'});
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
   await import('./sound.js?v=master-meter-3');
-  await import('./background-sound.js?v=telescope-4');
+  await import('./background-sound.js?v=telescope-5');
 }catch(error){
   console.error(error);
   const message='Configuration error: '+error.message;
@@ -398,11 +398,11 @@ function sampleAt(ms){
   for(const rec of records){try{
     const p=satellite.propagate(rec.satrec,now);
     if(!p?.position||typeof p.position!=='object')continue;
-    const look=satellite.ecfToLookAngles(observer,satellite.eciToEcf(p.position,gmst));
+    const ecf=satellite.eciToEcf(p.position,gmst),look=satellite.ecfToLookAngles(observer,ecf);
     if(![look.elevation,look.azimuth,look.rangeSat].every(Number.isFinite))continue;
     // Local east/north/up unit vector: avoids azimuth wrap and zenith singularity.
     const h=Math.cos(look.elevation);
-    positions.set(rec.id,{rec,e:h*Math.sin(look.azimuth),n:h*Math.cos(look.azimuth),u:Math.sin(look.elevation),range:look.rangeSat,altitude:Math.hypot(p.position.x,p.position.y,p.position.z)-6378.137});
+    positions.set(rec.id,{rec,x:ecf.x,y:ecf.y,z:ecf.z,e:h*Math.sin(look.azimuth),n:h*Math.cos(look.azimuth),u:Math.sin(look.elevation),range:look.rangeSat,altitude:Math.hypot(p.position.x,p.position.y,p.position.z)-6378.137});
   }catch{}}
   return {ms,positions};
 }
@@ -437,14 +437,15 @@ function radarAngularMargin(px,r=radarRadius()){
 function positionsAt(ms,marginDegrees=0,fullFov=fov,pose=compass.pose()){
   if(!sampleStart||!sampleEnd)return [];
   const t=Math.max(0,Math.min(1,(ms-sampleStart.ms)/(sampleEnd.ms-sampleStart.ms))),minimum=Math.max(-90,90-fullFov/2-marginDegrees),result=[];
-  if(pose){
-    const scale=SatelliteTelescope.fovScale(pose,fov,SatelliteSoundConfig.telescopeReferenceAltitudeKm);
-    const minDot=Math.cos(Math.min(180,(fullFov/2+marginDegrees)*scale)*RAD);
+  const frame=SatelliteTelescope.virtualFrame(pose,observer);
+  if(frame){
+    const minDot=Math.cos(Math.min(180,fullFov/2+marginDegrees)*RAD);
+    const [ox,oy,oz]=frame.origin;
     for(const p of pairs){
-      const {a,b}=p,e=a.e+(b.e-a.e)*t,n=a.n+(b.n-a.n)*t,u=a.u+(b.u-a.u)*t;
-      if(!SatelliteTelescope.inside(e,n,u,pose,minDot))continue;
-      const angles=SatelliteTelescope.project(e,n,u,pose,scale);
-      result.push({...a.rec,az:angles.az,el:angles.el,range:a.range+(b.range-a.range)*t,altitude:a.altitude+(b.altitude-a.altitude)*t,moving:p.moving});
+      const {a,b}=p,x=a.x+(b.x-a.x)*t-ox,y=a.y+(b.y-a.y)*t-oy,z=a.z+(b.z-a.z)*t-oz;
+      if(!SatelliteTelescope.inside(x,y,z,frame,minDot))continue;
+      const angles=SatelliteTelescope.project(x,y,z,frame);
+      result.push({...a.rec,az:angles.az,el:angles.el,range:Math.hypot(x,y,z),altitude:a.altitude+(b.altitude-a.altitude)*t,moving:SatelliteTelescope.movingAt(a,b,frame)});
     }
     return result;
   }
@@ -965,7 +966,8 @@ function renderDetail(now){
    if(!pos?.position||typeof pos.position!=='object'){unavailable();return;}
    const gmst=satellite.gstime(now);
    geo=satellite.eciToGeodetic(pos.position,gmst);
-   look=satellite.ecfToLookAngles(observer,satellite.eciToEcf(pos.position,gmst));
+   const view=SatelliteTelescope.virtualFrame(compass.pose(),observer);
+   look=satellite.ecfToLookAngles(view?.observer??observer,satellite.eciToEcf(pos.position,gmst));
    if(![geo.height,geo.latitude,geo.longitude,look.rangeSat,look.azimuth,look.elevation].every(Number.isFinite)){unavailable();return;}
  }catch{unavailable();return;}
  const az=(look.azimuth*DEG+360)%360,el=look.elevation*DEG;

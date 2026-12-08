@@ -1,7 +1,7 @@
 import './vendor/satellite.min.js';
 import './background-dsp.js?v=remap-2';
-import './sound-config.js?v=config-2';
-import './background-telescope-math.js?v=2';
+import './sound-config.js?v=config-3';
+import './background-telescope-math.js?v=3';
 const sat=globalThis.satellite;
 const {FFT,BLOCK:B,AZ_STEP,R_STEPS,fftSize,remapAssignments}=globalThis.SatelliteDSP;
 const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
@@ -21,7 +21,7 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
   constructor(options){
     super();this.cfg=options.processorOptions.config;
     this.curves=globalThis.SatelliteConfig.curves(this.cfg);
-    this.pose=null;this.fovScale=1;this.minDot=Math.cos(this.cfg.audioFov/2*RAD);
+    this.pose=null;this.virtualFrame=null;this.minDot=Math.cos(this.cfg.audioFov/2*RAD);
     this.minUp=Math.sin(Math.max(-90,90-this.cfg.audioFov/2-7.5)*RAD);
     this.n=fftSize(sampleRate);this.fft=new FFT(this.n);this.assets={long:[],short:[]};this.bank=null;this.records=[];this.observer=null;this.heading=0;this.headingTarget=0;this.fov=this.cfg.displayFov;this.voices=new Map();this.retiring=[];this.blocked=new Map();this.candidates=new Set();
     this.index=0;this.pass=null;this.nextPass=0;this.running=false;this.frames=0;this.positionUpdates=0;this.propagations=0;this.events=0;this.maxGap=0;this.gaps=0;this.lastWall=0;this.lastReport=0;this.lastMeter=0;this.nextControl=0;this.firstSound=null;this.visible=true;this.blockAt=0;this.mono=new Float32Array(B);this.dryL=new Float32Array(B);this.dryR=new Float32Array(B);this.wetL=new Float32Array(B);this.wetR=new Float32Array(B);this.master=new Float32Array(B);this.sendL=new Float32Array(B);this.sendR=new Float32Array(B);this.outL=new Float32Array(B);this.outR=new Float32Array(B);this.gain=new Float32Array(B);this.wets=new Float32Array(B);this.alpha=1-Math.exp(-1/(sampleRate*SMOOTH));this.epoch=0;this.remap=null;
@@ -38,8 +38,6 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
       }
       else if(m.type==='control'){
         this.headingTarget=m.heading;this.pose=m.pose??null;this.fov=clamp(m.fov,.001,this.cfg.audioFov-.001);
-        this.fovScale=globalThis.SatelliteTelescope.fovScale(this.pose,this.fov,this.cfg.telescopeReferenceAltitudeKm);
-        this.minDot=Math.cos(this.cfg.audioFov/2*this.fovScale*RAD);
       }
       else if(m.type==='remap'){this.beginRemap();}
       else if(m.type==='start'){this.remap=null;this.running=true;this.voices.clear();this.retiring=[];this.blocked.clear();this.firstSound=null;this.nextControl=this.frames;this.lastWall=0;this.epoch=Date.now()-this.frames/sampleRate*1000;}
@@ -83,9 +81,9 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
       try{
         const q=sat.propagate(s.rec.satrec,p.date);
         if(!q?.position||typeof q.position!=='object')throw Error('orbit');
-        const look=sat.ecfToLookAngles(p.observer,sat.eciToEcf(q.position,p.gmst));
+        const ecf=sat.eciToEcf(q.position,p.gmst),look=sat.ecfToLookAngles(p.observer,ecf);
         if(!Number.isFinite(look.elevation)||!Number.isFinite(look.azimuth))throw Error('position');
-        const h=Math.cos(look.elevation),v={ms:p.ms,e:h*Math.sin(look.azimuth),n:h*Math.cos(look.azimuth),u:Math.sin(look.elevation),alt:Math.hypot(q.position.x,q.position.y,q.position.z)-6378.137};
+        const h=Math.cos(look.elevation),v={ms:p.ms,x:ecf.x,y:ecf.y,z:ecf.z,e:h*Math.sin(look.azimuth),n:h*Math.cos(look.azimuth),u:Math.sin(look.elevation),alt:Math.hypot(q.position.x,q.position.y,q.position.z)-6378.137};
         s.prev=s.next||v;s.next=v;
         if(Math.max(s.prev.u,v.u)>=this.minUp)this.candidates.add(s);else this.candidates.delete(s);
         this.propagations++;
@@ -98,10 +96,18 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     const a=s.prev,b=s.next;if(!a||!b)return null;
     const t=a===b?1:clamp((now-a.ms)/(b.ms-a.ms));
     const e=a.e+(b.e-a.e)*t,n=a.n+(b.n-a.n)*t,u=a.u+(b.u-a.u)*t;
-    if(this.pose&&!globalThis.SatelliteTelescope.inside(e,n,u,this.pose,this.minDot))return null;
-    const projected=this.pose?globalThis.SatelliteTelescope.project(e,n,u,this.pose,this.fovScale):null;
+    const frame=this.virtualFrame;
+    if(frame){
+      const [ox,oy,oz]=frame.origin;
+      const x=a.x+(b.x-a.x)*t-ox,y=a.y+(b.y-a.y)*t-oy,z=a.z+(b.z-a.z)*t-oz;
+      const math=globalThis.SatelliteTelescope;
+      if(!math.inside(x,y,z,frame,this.minDot))return null;
+      const projected=math.project(x,y,z,frame);
+      const moving=math.movingAt(a,b,frame)||a===b&&s.rec.orbit==='leo';
+      return {id:s.rec.id,az:projected.az,a:projected.a,alt:a.alt+(b.alt-a.alt)*t,moving,orbit:s.rec.orbit};
+    }
     const moving=(b.e-a.e)**2+(b.n-a.n)**2+(b.u-a.u)**2>1e-8||a===b&&s.rec.orbit==='leo';
-    return {id:s.rec.id,az:projected?projected.az:(Math.atan2(e,n)*DEG+360)%360,a:projected?projected.a:2*(90-Math.atan2(u,Math.hypot(e,n))*DEG),alt:a.alt+(b.alt-a.alt)*t,moving,orbit:s.rec.orbit};
+    return {id:s.rec.id,az:(Math.atan2(e,n)*DEG+360)%360,a:2*(90-Math.atan2(u,Math.hypot(e,n))*DEG),alt:a.alt+(b.alt-a.alt)*t,moving,orbit:s.rec.orbit};
   }
   setFilter(v,az,r,initial=false){
     const n=this.n,cols=360/AZ_STEP,rr=clamp(r)*R_STEPS,ri=Math.min(R_STEPS-1,Math.floor(rr)),rt=rr-ri;
@@ -121,8 +127,9 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     // In Telescope Mode the entire catalog can enter the viewing cone,
     // including below-horizon satellites. The dot-product test is cheap and
     // predictions remain on the existing bounded SGP4 sweep.
-    const heading=this.pose?0:this.heading;
-    for(const s of this.pose?this.records:this.candidates){const p=this.position(s,now);if(!p||p.a>this.cfg.audioFov)continue;const kind=!p.moving||p.orbit!=='leo'?'short':'long';if(kind==='short'&&p.a>this.fov)continue;visible.set(p.id,{p,kind});}
+    this.virtualFrame=globalThis.SatelliteTelescope.virtualFrame(this.pose,this.observer);
+    const heading=this.virtualFrame?0:this.heading;
+    for(const s of this.virtualFrame?this.records:this.candidates){const p=this.position(s,now);if(!p||p.a>this.cfg.audioFov)continue;const kind=!p.moving||p.orbit!=='leo'?'short':'long';if(kind==='short'&&p.a>this.fov)continue;visible.set(p.id,{p,kind});}
     for(const [id,v] of this.voices)if(visible.get(id)?.kind!==v.kind){this.retire(v);this.voices.delete(id);}
     for(const [id,kind] of this.blocked)if(visible.get(id)?.kind!==kind)this.blocked.delete(id);
     const used=new Set(Array.from(this.voices.values(),v=>v.asset.url));

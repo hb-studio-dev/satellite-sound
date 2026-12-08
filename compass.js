@@ -75,7 +75,7 @@
     pose(){
       if(!this.telescopeEnabled||!this.poseTarget)return null;
       const now=performance.now(),dt=Math.max(0,Math.min(1000,now-this.poseTime));this.poseTime=now;
-      this.poseValue=SatelliteTelescope.smooth(this.poseValue,this.poseTarget,1-Math.exp(-dt/100));
+      this.poseValue=SatelliteTelescope.stabilize(this.poseValue,this.poseTarget,dt);
       return SatelliteTelescope.basis(this.poseValue,screen.orientation?.angle??window.orientation??0);
     }
     fail(reason){
