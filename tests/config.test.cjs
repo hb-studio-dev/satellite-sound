@@ -39,3 +39,11 @@ test('invalid or missing settings are rejected',()=>{
     r=>r.long.repeatIntervalRatio.min=0
   ]){const r=structuredClone(raw);mutate(r);assert.throws(()=>normalize(r),/config.json/);}
 });
+
+test('reference orbit altitude is configurable and defaults to 550 km',()=>{
+  assert.equal(normalize(raw).telescopeReferenceAltitudeKm,550);
+  const r=structuredClone(raw);r.view.telescopeReferenceAltitudeKm=800;
+  assert.equal(normalize(r).telescopeReferenceAltitudeKm,800);
+  r.view.telescopeReferenceAltitudeKm=0;
+  assert.throws(()=>normalize(r),/telescopeReferenceAltitudeKm/);
+});

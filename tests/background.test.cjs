@@ -128,15 +128,18 @@ test('Telescope Mode selects satellites below the horizon and restores zenith ca
   };
   const north=sample('north',0,1,0),south=sample('south',0,-1,0);
   const up=sample('up',0,0,1),down=sample('down',0,0,-1);
-  const right=sample('right',Math.sin(.15),Math.cos(.15),0);
-  p.records=[north,south,up,down,right];
+  const distant=sample('distant',Math.sin(.15),0,-Math.cos(.15));
+  const right=sample('right',Math.sin(.025),Math.cos(.025),0);
+  p.records=[north,south,up,down,right,distant];
   p.candidates=new Set([up]);
   send(p,{type:'control',heading:0,fov:40,pose:basis(quaternion(0,0,0))});
   p.control(1000);
   assert.deepEqual([...p.voices.keys()],['down']);
+  assert.ok(p.fovScale<.05);
   send(p,{type:'control',heading:0,fov:40,pose:basis(quaternion(0,90,0))});
   p.control(1000);
   assert.deepEqual([...p.voices.keys()],['north','right']);
+  assert.ok(p.fovScale>.12&&p.fovScale<.15);
   assert.ok(Math.abs(p.voices.get('right').az-90)<1e-8);
   send(p,{type:'control',heading:0,fov:40,pose:basis(quaternion(0,180,0))});
   p.control(1000);
@@ -144,4 +147,5 @@ test('Telescope Mode selects satellites below the horizon and restores zenith ca
   send(p,{type:'control',heading:0,fov:40,pose:null});
   p.control(1000);
   assert.deepEqual([...p.voices.keys()],['up']);
+  assert.equal(p.fovScale,1);
 });

@@ -70,15 +70,15 @@ test('denied permission and missing pose do not leave partial mode enabled; retr
   await missing.compass.retry();missing.event({});assert.equal(missing.compass.telescopeEnabled,true);
 });
 
-test('radar and legacy audio view filter can rotate to nadir without changing the FOV',()=>{
+test('radar and legacy audio view use the same adaptive nadir FOV scale',()=>{
   const html=fs.readFileSync(__dirname+'/../index.html','utf8');
   const source=html.slice(html.indexOf('function interpolate(p,t)'),html.indexOf('function tick(){'));
   const sample=(id,e,n,u)=>{
     const a={rec:{id},e,n,u,range:100,altitude:500};
     return {a,b:{...a},moving:false};
   };
-  const theta=15*Math.PI/180;
-  const scope={SatelliteTelescope,Math,DEG:180/Math.PI,RAD:Math.PI/180,fov:40,compass:{pose:()=>null},
+  const theta=.65*Math.PI/180;
+  const scope={SatelliteTelescope,SatelliteSoundConfig:{telescopeReferenceAltitudeKm:550},Math,DEG:180/Math.PI,RAD:Math.PI/180,fov:40,compass:{pose:()=>null},
     sampleStart:{ms:0},sampleEnd:{ms:1000},
     pairs:[sample('zenith',0,0,1),sample('nadir',0,0,-1),sample('lower-right',Math.sin(theta),0,-Math.cos(theta)),sample('north',0,1,0)]};
   vm.createContext(scope);vm.runInContext(source,scope);
@@ -86,7 +86,7 @@ test('radar and legacy audio view filter can rotate to nadir without changing th
   const frame=basis(quaternion(0,0,0));
   const result=scope.positionsAt(500,0,40,frame);
   assert.equal(result.map(s=>s.id).join(','),'nadir,lower-right');
-  near(result[1].el,75);near(result[1].az,90);
+  near(result[1].el,90-.65/SatelliteTelescope.fovScale(frame,40));near(result[1].az,90);
   assert.equal(scope.positionsAt(500,0,20,frame).map(s=>s.id).join(','),'nadir');
 });
 
@@ -144,4 +144,52 @@ test('alternating absolute and relative sensor streams cannot change the chosen 
   vector(app.compass.pose().forward,before);
   app.event({absolute:true,alpha:90});app.advance(1000);
   assert.ok(app.compass.pose().forward[0]<-.999);
+});
+
+test('adaptive FOV is continuous, monotonic, independent of roll, and restores original zenith range',()=>{
+  const {fovScale}=SatelliteTelescope;
+  near(fovScale(null,40),1);
+  let previous=0;
+  for(let beta=0;beta<=180;beta++){
+    const pose=basis(quaternion(0,beta,0)),scale=fovScale(pose,40);
+    assert.ok(scale>=previous-1e-12&&scale<=1);
+    if(beta)assert.ok(scale-previous<.02);
+    near(fovScale(basis(quaternion(0,beta,0),90),40),scale);
+    previous=scale;
+  }
+  near(previous,1);
+  const nadir=basis(quaternion(0,0,0)),scale=fovScale(nadir,40);
+  assert.ok(40*scale>1.65&&40*scale<1.8);
+  assert.ok(40*fovScale(basis(quaternion(0,90,0)),40)>5);
+  const edge=20*scale*Math.PI/180,point=[Math.sin(edge),0,-Math.cos(edge)];
+  near(project(...point,nadir,scale).a,40);
+  assert.ok(inside(...point,nadir,Math.cos(edge)));
+  assert.ok(!inside(...point,nadir,Math.cos(edge*.99)));
+});
+// Measure the actual spherical shell patch with the area of a triangulated
+// spherical polygon, independently of the Jacobian used by fovScale.
+test('adaptive zoom keeps reference LEO footprint area approximately constant at every elevation',()=>{
+  const dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
+  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  const R=6371,S=R+550;
+  const shell=d=>{
+    const t=-R*d[2]+Math.sqrt(S*S-R*R*(1-d[2]*d[2]));
+    return [t*d[0]/S,t*d[1]/S,(R+t*d[2])/S];
+  };
+  const area=(pose,full)=>{
+    const half=full*Math.PI/360,center=shell(pose.forward);
+    const points=Array.from({length:128},(_,i)=>{
+      const a=i*2*Math.PI/128;
+      return shell(pose.forward.map((x,j)=>x*Math.cos(half)+Math.sin(half)*(pose.right[j]*Math.cos(a)+pose.up[j]*Math.sin(a))));
+    });
+    return points.reduce((sum,a,i)=>{
+      const b=points[(i+1)%points.length];
+      return sum+2*Math.atan2(Math.abs(dot(center,cross(a,b))),1+dot(center,a)+dot(a,b)+dot(b,center));
+    },0);
+  };
+  const target=area(basis(quaternion(0,180,0)),40);
+  for(let beta=0;beta<=180;beta+=5){
+    const pose=basis(quaternion(0,beta,0)),actual=area(pose,40*SatelliteTelescope.fovScale(pose,40));
+    assert.ok(Math.abs(actual/target-1)<.15,`beta=${beta} ratio=${actual/target}`);
+  }
 });

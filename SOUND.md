@@ -21,6 +21,7 @@ Edit [config.json](config.json), push to main and reload after Pages deployment.
 | --- | --- |
 | view.displayFovDeg | Display full angle, degrees. Short is audible only within this range. |
 | view.audioFovDeg | Long audio full angle, degrees. Must exceed displayFovDeg; maximum 180°. |
+| view.telescopeReferenceAltitudeKm | Reference LEO shell altitude (100–2000 km; default 550). Telescope Mode scales both FOVs together to approximate a constant visible surface area on this shell. The zenith angles are unchanged; satellite counts vary with actual orbital distribution. |
 | reverb.irPath | IR audio file path under audio/ (FLAC or another browser-supported audio format). The current IR is already trimmed; replacing this path does not trim the new IR. |
 | short.volume.center / displayEdge | Linear amplitude gains at the center and radar edge, joined by a cosine curve. |
 | short.reverb.min / max | Wet ratio (0–1) at minAltitudeKm and maxAltitudeKm; linear interpolation/clamping. |

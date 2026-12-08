@@ -14,6 +14,7 @@
     const val=(v,n)=>number(v,n,0,1);
     const audioFov=number(view.audioFovDeg,'view.audioFovDeg',.02,180);
     const displayFov=number(view.displayFovDeg,'view.displayFovDeg',.01,audioFov-.01);
+    const telescopeReferenceAltitudeKm=number(view.telescopeReferenceAltitudeKm??550,'view.telescopeReferenceAltitudeKm',100,2000);
     const irPath=raw.reverb?.irPath;
     if(typeof irPath!=='string'||!irPath.trim()||!/^(\.\/)?audio\/[^?#]+$/i.test(irPath)||irPath.split('/').includes('..'))throw Error('config.json: reverb.irPath must reference a file in audio/');
     const shortDistanceMin=number(sr.minAltitudeKm,'short.reverb.minAltitudeKm',0,1e9);
@@ -24,7 +25,7 @@
     const longRepeatMin=number(li.min,'long.repeatIntervalRatio.min',.1,10);
     const longRepeatMax=number(li.max,'long.repeatIntervalRatio.max',longRepeatMin,10);
     return Object.freeze({
-      displayFov,audioFov,irPath,
+      displayFov,audioFov,telescopeReferenceAltitudeKm,irPath,
       shortLevelCenter:val(sv.center,'short.volume.center'),
       shortLevelAtDisplayEdge:val(sv.displayEdge,'short.volume.displayEdge'),
       shortWetMin,shortWetMax,shortDistanceMin,shortDistanceMax,shortGapMin,shortGapMax,

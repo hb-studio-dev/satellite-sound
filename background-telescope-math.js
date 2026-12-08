@@ -37,10 +37,24 @@
     if(minDot>=0)return forward>=-1e-12&&forward*forward>=minDot*minDot*(e*e+n*n+u*u)-1e-12;
     return forward>=minDot*Math.hypot(e,n,u)-1e-12;
   }
-  function project(e,n,u,frame){
+  // Approximate a constant patch of a reference LEO shell. The solid-angle
+  // to surface-area Jacobian is distance² / cos(incidence). A tangent-based
+  // conversion also accounts for the finite width of the zenith cone.
+  // Only the optical axis matters, so roll never changes the zoom.
+  function fovScale(frame,displayFov,altitudeKm=550){
+    if(!frame)return 1;
+    const R=6371,S=R+altitudeKm,u=Math.max(-1,Math.min(1,frame.forward[2]));
+    const incidence=Math.sqrt(1-(R/S)**2*(1-u*u));
+    const distance=S*incidence-R*u;
+    const half=displayFov*RAD/2;
+    return Math.min(1,Math.atan(Math.tan(half)*altitudeKm/distance*Math.sqrt(incidence))/half);
+  }
+  // With zoom, express the angular radius in the original zenith FOV units.
+  // This keeps the radar, audio envelopes and HRTF spatial mapping aligned.
+  function project(e,n,u,frame,scale=1){
     const v=[e,n,u],x=dot(v,frame.right),y=dot(v,frame.up),z=dot(v,frame.forward);
-    const angle=Math.atan2(Math.hypot(x,y),z)*DEG;
+    const angle=Math.atan2(Math.hypot(x,y),z)*DEG/scale;
     return {az:(Math.atan2(x,y)*DEG+360)%360,el:90-angle,a:2*angle};
   }
-  globalThis.SatelliteTelescope={quaternion,smooth,basis,inside,project};
+  globalThis.SatelliteTelescope={quaternion,smooth,basis,inside,project,fovScale};
 })();
