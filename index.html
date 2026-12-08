@@ -152,6 +152,17 @@ main .work-credit{padding:0 5px max(0px,env(safe-area-inset-bottom))}
   .volume-callout svg{color:CanvasText}
   .volume-range:focus-visible ~ .volume-rail .volume-marker::before{outline-color:CanvasText}
 }
+/* Use an in-page language popup so native select popups cannot be dismissed by
+   ongoing radar/audio rendering or browser layout updates. */
+.language-control{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}
+.language-picker{position:relative}
+.language-picker [hidden]{display:none!important}
+.language-trigger{display:flex;align-items:center;gap:8px;padding:4px 8px;white-space:nowrap;min-width:0}
+.language-trigger::after{content:"";width:6px;height:6px;border-right:1px solid currentColor;border-bottom:1px solid currentColor;transform:rotate(45deg);margin:0 1px 3px 3px}
+.language-popup{position:fixed;z-index:110;min-width:160px;overflow:auto;overscroll-behavior:contain;padding:4px;background:#152231;border:1px solid var(--line);border-radius:7px;box-shadow:0 6px 20px #0006}
+.language-option{display:block;width:100%;text-align:left;border:0;border-radius:4px;background:transparent;padding:7px 10px;white-space:nowrap}
+.language-option[aria-selected="true"]{color:var(--accent);background:#173d3b}
+.language-option:hover,.language-option:focus-visible{background:#263747;outline:1px solid var(--accent);outline-offset:-1px}
 </style>
 <script src="./vendor/satellite.min.js"></script>
 </head>
@@ -161,7 +172,7 @@ main .work-credit{padding:0 5px max(0px,env(safe-area-inset-bottom))}
 <div class="work-credit"><div>An audiovisual work by HB Studio.</div><div>© 2026 HB Studio.</div></div>
 </section>
 <main>
-<header><div class="radar-brand"><h1 class="brand-title">SATELLITONE</h1><p class="brand-subtitle">Soundscape from Orbiting Satellites</p></div><div class="header-tools"><button class="mode-button" id="soundMode" type="button" aria-pressed="false" disabled>Sound Mode</button><button class="mode-button" id="remapSound" type="button" title="Randomize satellite sound assignments" disabled>Remap Sound</button><button class="mode-button" id="compassMode" type="button" aria-pressed="false">Compass Mode</button><span class="mode-status" id="soundStatus" role="status" hidden></span><span class="mode-status" id="compassStatus" role="status" hidden></span><label><span data-i18n="lang">言語</span><select id="language" aria-label="Language"><option value="auto">自動</option><option value="ja">日本語</option><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="ko">한국어</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="es">Español</option><option value="pt">Português</option><option value="it">Italiano</option><option value="ru">Русский</option></select></label></div></header>
+<header><div class="radar-brand"><h1 class="brand-title">SATELLITONE</h1><p class="brand-subtitle">Soundscape from Orbiting Satellites</p></div><div class="header-tools"><button class="mode-button" id="soundMode" type="button" aria-pressed="false" disabled>Sound Mode</button><button class="mode-button" id="remapSound" type="button" title="Randomize satellite sound assignments" disabled>Remap Sound</button><button class="mode-button" id="compassMode" type="button" aria-pressed="false">Compass Mode</button><span class="mode-status" id="soundStatus" role="status" hidden></span><span class="mode-status" id="compassStatus" role="status" hidden></span><div class="language-control"><span id="languageLabel" data-i18n="lang">言語</span><div class="language-picker" id="languagePicker"><select id="language" aria-label="Language"><option value="auto">自動</option><option value="ja">日本語</option><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="ko">한국어</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="es">Español</option><option value="pt">Português</option><option value="it">Italiano</option><option value="ru">Русский</option></select><button class="language-trigger" id="languageTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="languagePopup" aria-labelledby="languageLabel languageValue" hidden><span id="languageValue"></span></button><div class="language-popup" id="languagePopup" role="listbox" aria-labelledby="languageLabel" hidden></div></div></div></div></header>
 <div class="layout" id="layout">
 <section class="sky-panel"><p id="radarError" role="alert" hidden></p><canvas id="radar" tabindex="0" data-i18n-aria="radar" aria-label="北を上とした天頂レーダー。中心は天頂、外周は視野角の境界。"></canvas></section>
 <aside class="panel detail-panel" id="detailPanel" aria-labelledby="detailHeading" hidden>
@@ -987,6 +998,74 @@ $('language').onchange=()=>{
   showStatus();
   tick();draw();
 };
+// Keep the original select as the source of truth for language values and
+// its existing change handler, while using a stable in-page popup for input.
+function setupLanguagePicker(){
+  const select=$('language'),picker=$('languagePicker'),trigger=$('languageTrigger');
+  const popup=$('languagePopup'),value=$('languageValue');
+  const options=Array.from(select.options).map(option=>{
+    const button=document.createElement('button');
+    button.type='button';button.className='language-option';
+    button.setAttribute('role','option');button.tabIndex=-1;
+    button.addEventListener('click',()=>{
+      if(select.value!==option.value){
+        select.value=option.value;
+        select.dispatchEvent(new Event('change',{bubbles:true}));
+      }
+      close(true);
+    });
+    popup.append(button);return {option,button};
+  });
+  function refresh(){
+    value.textContent=select.options[select.selectedIndex].textContent;
+    for(const {option,button} of options){
+      button.textContent=option.textContent;
+      button.setAttribute('aria-selected',String(option.selected));
+    }
+  }
+  function position(){
+    const rect=trigger.getBoundingClientRect(),gap=6,pad=8;
+    popup.style.minWidth=Math.min(window.innerWidth-2*pad,Math.max(160,rect.width))+'px';
+    popup.style.maxWidth=Math.max(0,window.innerWidth-2*pad)+'px';
+    popup.style.maxHeight=Math.max(0,window.innerHeight-rect.bottom-gap-pad)+'px';
+    popup.style.top=(rect.bottom+gap)+'px';
+    popup.style.left=Math.max(pad,Math.min(rect.right-popup.offsetWidth,window.innerWidth-popup.offsetWidth-pad))+'px';
+  }
+  function close(restoreFocus=false){
+    if(popup.hidden)return;
+    popup.hidden=true;trigger.setAttribute('aria-expanded','false');
+    if(restoreFocus)trigger.focus({preventScroll:true});
+  }
+  function open(){
+    popup.hidden=false;trigger.setAttribute('aria-expanded','true');position();
+    const selected=options.find(({option})=>option.selected);
+    (selected||options[0]).button.focus({preventScroll:true});
+    (selected||options[0]).button.scrollIntoView({block:'nearest'});
+  }
+  trigger.addEventListener('click',()=>popup.hidden?open():close(true));
+  trigger.addEventListener('keydown',e=>{
+    if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();if(popup.hidden)open();}
+  });
+  popup.addEventListener('keydown',e=>{
+    const index=options.findIndex(({button})=>button===document.activeElement);
+    let next=index;
+    if(e.key==='ArrowDown')next=(index+1)%options.length;
+    else if(e.key==='ArrowUp')next=(index-1+options.length)%options.length;
+    else if(e.key==='Home')next=0;
+    else if(e.key==='End')next=options.length-1;
+    else if(e.key==='Escape'){e.preventDefault();close(true);return;}
+    else if(e.key==='Tab'){close(true);return;}
+    else return;
+    e.preventDefault();options[next].button.focus();
+  });
+  document.addEventListener('pointerdown',e=>{if(!picker.contains(e.target))close();});
+  picker.addEventListener('focusout',e=>{if(e.relatedTarget&&!picker.contains(e.relatedTarget))close();});
+  window.addEventListener('resize',()=>{if(!popup.hidden)position();});
+  window.addEventListener('popstate',()=>close());
+  select.addEventListener('change',refresh);
+  refresh();select.hidden=true;trigger.hidden=false;
+}
+setupLanguagePicker();
 const sound=new (new URLSearchParams(location.search).get("engine")==="legacy"?SatelliteSound:SatelliteBackgroundSound)({
   getRecords:()=>records,getObserver:()=>observer,
   positions:()=> {
