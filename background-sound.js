@@ -11,7 +11,7 @@
   class SatelliteBackgroundSound extends Base {
     constructor(options){
       super(options);
-      this.getRecords=options.getRecords;this.getObserver=options.getObserver;
+      this.getRecords=options.getRecords;this.getObserver=options.getObserver;this.pose=options.pose??(()=>null);
       this.lastRecords=null;this.lastObserver=null;this.sentHeading=NaN;this.hiddenStart=null;
       this.intervals=[];this.syncTimer=null;this.lastTelemetry=null;this.snapshotId=0;
       this.pendingInterval=null;
@@ -109,7 +109,7 @@
       return bank;
     }
     async setupBackground(){
-      await this.ctx.audioWorklet.addModule('./background-processor.js?v=remap-2');
+      await this.ctx.audioWorklet.addModule('./background-processor.js?v=telescope-5');
       const rate=this.ctx.sampleRate;
       const bank=rate===48000&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx);
       const node=new AudioWorkletNode(this.ctx,'satellite-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2],processorOptions:{config:CFG}});
@@ -203,9 +203,12 @@
         this.worklet.port.postMessage({type:'records-end'});
       }
       if(obs&&obs!==this.lastObserver){this.lastObserver=obs;this.worklet.port.postMessage({type:'observer',observer:obs});}
-      const h=this.heading(),f=this.displayFov();
-      if(force||!Number.isFinite(this.sentHeading)||Math.abs(((h-this.sentHeading+180)%360+360)%360-180)>.05||f!==this.sentFov){
-        this.sentHeading=h;this.sentFov=f;this.worklet.port.postMessage({type:'control',heading:h,fov:f});
+      const h=this.heading(),f=this.displayFov(),pose=this.pose();
+      // Send only changed poses; null explicitly restores the zenith mode.
+      const changed=Boolean(pose)!==Boolean(this.sentPose)||Boolean(pose&&
+        ['right','up','forward'].some(k=>pose[k].some((v,i)=>Math.abs(v-this.sentPose[k][i])>.0005)));
+      if(force||changed||!Number.isFinite(this.sentHeading)||Math.abs(((h-this.sentHeading+180)%360+360)%360-180)>.05||f!==this.sentFov){
+        this.sentHeading=h;this.sentFov=f;this.sentPose=pose;this.worklet.port.postMessage({type:'control',heading:h,fov:f,pose});
       }
     }
     visibility(){

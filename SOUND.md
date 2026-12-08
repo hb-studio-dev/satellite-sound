@@ -33,6 +33,8 @@ Edit [config.json](config.json), push to main and reload after Pages deployment.
 | master.gain | Linear master gain before compressor, e.g. 0.1 = -20 dB. |
 | master.fadeInSeconds | Fade-in after first scheduled source, seconds. |
 
+Telescope Mode uses the same fixed display and audio angles from a virtual WGS84 observer whose zenith is the phone's optical axis. Satellite positions are cached in ECF coordinates; changing attitude does not request new data or trigger SGP4 propagation. The attitude filter holds changes up to 0.25°, and adapts from 650 ms to 80 ms for larger movements.
+
 All normalized levels and Wet ratios are 0–1 (0.15 = 15%). Dry = 1 − Wet. Angles are full angles: 40° means 20° from zenith.
 
 The reference config under tests/fixtures is a fixed regression-test fixture, not a second runtime configuration. Only edit the root config.json for audio tuning.

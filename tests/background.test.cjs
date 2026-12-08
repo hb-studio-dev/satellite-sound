@@ -5,6 +5,7 @@ global.AudioWorkletProcessor=class {constructor(){this.messages=[];this.port={po
 let Processor;global.registerProcessor=(n,p)=>Processor=p;
 require('../background-dsp.js');
 require('../sound-config.js');
+require('../background-telescope-math.js');
 const config=SatelliteConfig.normalize(require('./fixtures/reference-config.json'));
 const {wet}=SatelliteConfig.curves(config);
 const createProcessor=(cfg=config)=>new Processor({processorOptions:{config:cfg}});
@@ -116,4 +117,35 @@ test('worklet uses custom display and audio FOV, volume and reverb settings',()=
   assert.ok(Math.abs(p.voices.get('long').goal-.2)<1e-12);
   assert.ok(Math.abs(p.voices.get('long').wet-.75)<1e-12);
   assert.ok(!p.voices.has('short-out'));assert.ok(!p.voices.has('long-out'));
+});
+
+test('Telescope Mode moves the virtual observer, retains fixed audio FOV and restores zenith on OFF',()=>{
+  const p=createProcessor();setup(p);
+  const observer={latitude:0,longitude:0,height:0};send(p,{type:'observer',observer});
+  const {basis,quaternion,virtualFrame}=SatelliteTelescope;
+  const sample=(id,beta,angle=0,orbit='other')=>{
+    const f=virtualFrame(basis(quaternion(0,beta,0)),observer),theta=angle*Math.PI/180;
+    const [x,y,z]=f.origin.map((v,i)=>v+550*(Math.cos(theta)*f.forward[i]+Math.sin(theta)*f.right[i]));
+    const range=Math.hypot(x-6378.137,y,z);
+    const point={ms:1000,x,y,z,e:y/range,n:z/range,u:(x-6378.137)/range,alt:550};
+    return {rec:{id,orbit},prev:point,next:point};
+  };
+  const north=sample('north',90),up=sample('up',180),down=sample('down',0);
+  const right=sample('right',90,15),outside=sample('outside',90,25),long=sample('long',90,25,'leo'),far=sample('far',90,35,'leo');
+  p.records=[north,up,down,right,outside,long,far];p.candidates=new Set([up]);
+  send(p,{type:'control',heading:0,fov:40,pose:basis(quaternion(0,0,0))});
+  p.control(1000);
+  assert.deepEqual([...p.voices.keys()],['down']);
+  const propagations=p.propagations;
+  send(p,{type:'control',heading:0,fov:40,pose:basis(quaternion(0,90,0))});
+  p.control(1000);
+  assert.deepEqual([...p.voices.keys()],['north','right','long']);
+  assert.ok(Math.abs(p.voices.get('right').az-90)<1e-8);
+  assert.equal(p.propagations,propagations);
+  send(p,{type:'control',heading:0,fov:40,pose:basis(quaternion(0,180,0))});
+  p.control(1000);
+  assert.deepEqual([...p.voices.keys()],['up']);
+  send(p,{type:'control',heading:0,fov:40,pose:null});
+  p.control(1000);
+  assert.deepEqual([...p.voices.keys()],['up']);assert.equal(p.virtualFrame,null);
 });

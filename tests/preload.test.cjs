@@ -75,3 +75,22 @@ test('worklet initialization transfers prepared PCM once with no further audio d
   assert.equal(sound.bank,null);
   assert.equal(messages[1].asset.pcm.length,2);
 });
+
+test('background controls transmit changing pose and explicit null when Telescope turns off',async()=>{
+  const {sound,messages}=mock();
+  await sound.preloadPromise;
+  sound.worklet={port:{postMessage:m=>messages.push(m)}};
+  sound.getRecords=()=>[];sound.getObserver=()=>null;sound.heading=()=>0;sound.displayFov=()=>40;
+  let pose=null;sound.pose=()=>pose;
+  sound.sync(true);
+  pose={right:[1,0,0],up:[0,1,0],forward:[0,0,-1]};
+  sound.sync();sound.sync();
+  pose={right:[1,0,0],up:[0,0,1],forward:[0,1,0]};
+  sound.sync();
+  pose=null;sound.sync();
+  assert.equal(messages.length,4);
+  assert.equal(messages[0].pose,null);
+  assert.deepEqual(messages[1].pose.forward,[0,0,-1]);
+  assert.deepEqual(messages[2].pose.forward,[0,1,0]);
+  assert.equal(messages[3].pose,null);
+});

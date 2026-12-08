@@ -3,24 +3,84 @@
   'use strict';
   const wrap=a=>((a+180)%360+360)%360-180;
   window.SatelliteCompass=class {
-    constructor(button,status,{onFailure=()=>{},onSuccess=()=>{}}={}){
+    constructor(button,status,{onFailure=()=>{},onSuccess=()=>{},telescopeButton=null}={}){
       this.button=button;this.status=status;this.enabled=false;this.pending=false;
       this.onFailure=onFailure;this.onSuccess=onSuccess;this.generation=0;
+      this.telescopeButton=telescopeButton;this.telescopeRequested=false;this.telescopeEnabled=false;
+      this.poseTarget=null;this.poseValue=null;this.yawOffset=null;this.poseSource=null;this.poseTime=performance.now();this.failedTelescope=false;
       this.angle=0;this.target=0;this.lastTime=performance.now();this.hasReading=false;
       this.onOrientation=e=>{
         if(!this.pending&&!this.enabled)return;
         let h;
         if(Number.isFinite(e.webkitCompassHeading)&&e.webkitCompassHeading>=0&&!(e.webkitCompassAccuracy<0))h=e.webkitCompassHeading;
         else if((e.absolute||e.type==='deviceorientationabsolute')&&Number.isFinite(e.alpha))h=360-e.alpha;
-        else return;
-        this.rawHeading=h;this.updateTarget();
+        if(Number.isFinite(h)){this.rawHeading=h;this.updateTarget();}
+        const updated=this.updatePose(e,h);
+        // Compass alone still requires a heading. Once the telescope has an
+        // anchored pose, it can track rotation through temporary compass loss.
+        if(!Number.isFinite(h)&&!updated)return;
+        if(this.telescopeRequested&&!this.poseTarget)return;
         const first=!this.hasReading;
         if(first){this.angle=this.target;this.hasReading=true;}
         this.pending=false;this.enabled=true;this.button.setAttribute('aria-pressed','true');
-        this.report('');clearTimeout(this.timeout);if(first)this.onSuccess();
+        this.report('');clearTimeout(this.timeout);
+        if(this.telescopeRequested)this.setTelescopeActive(true);
+        if(first)this.onSuccess();
       };
       this.onScreen=()=>{if(this.enabled)this.updateTarget();};
       button.addEventListener('click',()=>this.toggle());
+      telescopeButton?.addEventListener('click',()=>this.toggleTelescope());
+    }
+    updatePose(e,h){
+      if(![e.alpha,e.beta,e.gamma].every(Number.isFinite))return false;
+      const absolute=Boolean(e.absolute||e.type==='deviceorientationabsolute');
+      const source=absolute?'absolute':'relative';
+      // Do not alternate between two different earth reference frames.
+      if(this.poseSource&&source!==this.poseSource)return false;
+      if(!absolute&&this.yawOffset===null){
+        if(!Number.isFinite(h))return false;
+        // Anchor the sensor-fused relative attitude to the compass ONCE.
+        // webkitCompassHeading can flip by 180° as the phone rolls or its
+        // top edge crosses vertical; re-applying it to Euler alpha would
+        // falsely rotate the entire viewing cone. Keep this world reference
+        // fixed until the user turns the mode off (then it can be calibrated
+        // again). All subsequent motion comes from the complete attitude.
+        this.yawOffset=wrap(-h-e.alpha);
+      }
+      this.poseSource=source;
+      const alpha=absolute?e.alpha:e.alpha+this.yawOffset;
+      this.poseTarget=SatelliteTelescope.quaternion(alpha,e.beta,e.gamma);
+      if(!this.poseValue)this.poseValue=this.poseTarget.slice();
+      return true;
+    }
+    setTelescopeActive(active){
+      if(active&&!this.telescopeEnabled){this.poseValue=this.poseTarget.slice();this.poseTime=performance.now();}
+      this.telescopeEnabled=active;
+      this.telescopeButton?.setAttribute('aria-pressed',String(active));
+      this.telescopeButton?.setAttribute('aria-busy',String(this.telescopeRequested&&!active));
+    }
+    toggleTelescope(){
+      if(this.telescopeRequested||this.telescopeEnabled){this.stop();return;}
+      this.telescopeRequested=true;this.failedTelescope=false;this.setTelescopeActive(false);
+      if(this.enabled&&this.poseTarget){this.setTelescopeActive(true);return;}
+      if(this.pending)return; // The current permission request can serve both.
+      if(this.enabled){
+        this.report('Waiting for device orientation…');
+        this.timeout=setTimeout(()=>this.fail('unavailable'),6000);
+        return;
+      }
+      return this.start();
+    }
+    retry(){return this.failedTelescope?this.toggleTelescope():this.toggle();}
+    pose(){
+      if(!this.telescopeEnabled||!this.poseTarget)return null;
+      const now=performance.now(),dt=Math.max(0,Math.min(1000,now-this.poseTime));this.poseTime=now;
+      this.poseValue=SatelliteTelescope.stabilize(this.poseValue,this.poseTarget,dt);
+      return SatelliteTelescope.basis(this.poseValue,screen.orientation?.angle??window.orientation??0);
+    }
+    fail(reason){
+      this.failedTelescope=this.telescopeRequested;
+      this.stop();this.onFailure(reason);
     }
     updateTarget(){
       const screenAngle=screen.orientation?.angle??window.orientation??0;
@@ -34,11 +94,15 @@
     report(message){this.status.textContent=message;this.status.hidden=!message;}
     async toggle(){
       if(this.enabled||this.pending){this.stop();return;}
-      this.pending=true;this.report('Waiting for compass…');
+      this.failedTelescope=false;
+      return this.start();
+    }
+    async start(){
+      this.pending=true;this.report(this.telescopeRequested?'Waiting for device orientation…':'Waiting for compass…');
       const generation=++this.generation;
       const fail=reason=>{
         if(generation!==this.generation)return;
-        this.stop();this.onFailure(reason);
+        this.fail(reason);
       };
       try{
         if(!window.isSecureContext){fail('insecure');return;}
@@ -58,7 +122,8 @@
       }catch(e){fail(e?.name==='NotAllowedError'||e?.name==='SecurityError'?'denied':'unavailable');}
     }
     stop(){
-      ++this.generation;clearTimeout(this.timeout);this.pending=false;this.enabled=false;this.hasReading=false;this.target=0;
+      ++this.generation;clearTimeout(this.timeout);this.pending=false;this.enabled=false;this.hasReading=false;this.angle=this.target=0;
+      this.telescopeRequested=false;this.setTelescopeActive(false);this.poseValue=this.poseTarget=this.yawOffset=this.poseSource=null;
       this.button.setAttribute('aria-pressed','false');this.report('');
       window.removeEventListener('deviceorientationabsolute',this.onOrientation);
       window.removeEventListener('deviceorientation',this.onOrientation);
