@@ -30,12 +30,32 @@ header{justify-content:flex-end;margin:0;gap:6px;min-width:0}
 #radar{flex:1 1 0;min-height:0;height:0;width:100%}
 #radarError{flex:none;margin:4px 8px}
 .detail-panel{max-height:100%;align-self:start}
-@media(min-width:851px){.detail-panel{position:absolute;top:0;right:0;width:min(420px,100%);z-index:20;box-shadow:0 8px 30px #0005}}
+@media(min-width:851px){.detail-panel{position:absolute;top:0;left:0;width:min(420px,100%);z-index:20;box-shadow:0 8px 30px #0005}}
 @media(max-width:850px){
   .detail-panel{position:fixed;inset:0; width:100%;max-width:none;height:100vh;height:100dvh;max-height:none;min-height:0;margin:0;border:0;border-radius:0;box-shadow:none;z-index:100;box-sizing:border-box;padding:0 max(18px,env(safe-area-inset-right)) max(18px,env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left));overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
   .detail-toolbar{top:0;padding-top:max(18px,env(safe-area-inset-top));padding-bottom:12px}
 }
 @media(max-width:420px){.header-tools{gap:4px 8px}}
+/* Detail drawer: enter from the left and retain its contents until exit completes. */
+.detail-panel{transform:translateX(calc(-100% - 24px));opacity:0;pointer-events:none;transition:transform 260ms cubic-bezier(.22,.8,.25,1),opacity 220ms ease}
+.detail-panel.is-open{transform:translateX(0);opacity:1;pointer-events:auto}
+.detail-body{min-width:0}
+.detail-loading{min-height:240px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:var(--muted);font-size:12px;text-align:center;letter-spacing:.04em}
+.detail-loading[hidden],.detail[hidden]{display:none!important}
+.detail-spinner{width:36px;height:36px;border:1px solid var(--line);border-top-color:var(--accent);border-right-color:var(--accent);border-radius:50%;animation:detail-spin 900ms linear infinite}
+@keyframes detail-spin{to{transform:rotate(360deg)}}
+.detail.is-ready{animation:detail-reveal 180ms ease-out both}
+@keyframes detail-reveal{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+@media(max-width:850px){
+  .detail-panel{display:flex;flex-direction:column}
+  .detail-toolbar{flex:none}
+  .detail-body{flex:1;display:flex;flex-direction:column}
+  .detail-loading{flex:1}
+}
+@media(prefers-reduced-motion:reduce){
+  .detail-panel{transition:none}
+  .detail-spinner,.detail.is-ready{animation:none}
+}
 /* Satellite image lightbox. */
 .sat-picture .sat-image-zoom{position:absolute;inset:0;width:100%;height:100%;padding:0;border:0;background:transparent;border-radius:inherit;cursor:zoom-in}
 .sat-picture .sat-image-zoom:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
@@ -144,7 +164,10 @@ main .work-credit{padding:0 5px max(0px,env(safe-area-inset-bottom))}
 <section class="sky-panel"><p id="radarError" role="alert" hidden></p><canvas id="radar" tabindex="0" data-i18n-aria="radar" aria-label="北を上とした天頂レーダー。中心は天頂、外周は視野角の境界。"></canvas></section>
 <aside class="panel detail-panel" id="detailPanel" aria-labelledby="detailHeading" hidden>
 <div class="detail-toolbar"><div class="sat-heading"><h2 class="sat-title" id="detailHeading"></h2><div class="sat-norad" id="detailNorad"></div></div><button id="closeDetail" type="button" data-i18n-aria="closeDetail" aria-label="閉じる">×</button></div>
-<div class="detail" id="detail"></div>
+<div class="detail-body">
+  <div class="detail-loading" id="detailLoading" role="status" hidden><span class="detail-spinner" aria-hidden="true"></span><span id="detailLoadingText">取得中…</span></div>
+  <div class="detail" id="detail" aria-busy="false"></div>
+</div>
 </aside>
 </div><!--
 Orbital data: CelesTrak / Active Satellites (CSV)
@@ -533,22 +556,56 @@ function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!wi
   ctx.restore(); // End circular clipping before drawing other UI.
   drawRadarLabels(width,height,cx,cy,r,heading);
   if(!records.length){ctx.fillStyle='#93a8bb';ctx.fillText(t('waiting'),cx,cy-18)}}
-let selectedRecord=null;
+let selectedRecord=null,detailCloseTimer=null;
+const detailPanel=$('detailPanel');
+function setDetailLoading(pending){
+  const loader=$('detailLoading'),content=$('detail');
+  const wasLoading=!loader.hidden;
+  const label=dt('loading');
+  if($('detailLoadingText').textContent!==label)$('detailLoadingText').textContent=label;
+  if(pending===wasLoading)return;
+  loader.hidden=!pending;
+  content.hidden=pending;
+  content.setAttribute('aria-busy',String(pending));
+  content.classList.toggle('is-ready',!pending);
+}
 function select(id){
-  selected=id;
-  selectedRecord=records.find(rec=>rec.id===id)||null;
-  $('detailPanel').hidden=false;
+  const record=records.find(rec=>rec.id===id);
+  if(!record)return;
+  clearTimeout(detailCloseTimer);detailCloseTimer=null;
+  const wasHidden=detailPanel.hidden,wasClosed=!detailPanel.classList.contains('is-open');
+  selected=id;selectedRecord=record;
+  // Prepare the new content before showing the drawer, even on a cached lookup.
+  tick();
+  detailPanel.hidden=false;detailPanel.inert=false;
   $('layout').classList.add('detail-open');
-  tick();draw();
+  if(wasHidden)void detailPanel.offsetWidth; // Establish the closed transition state.
+  detailPanel.classList.add('is-open');
+  if(wasClosed)$('closeDetail').focus({preventScroll:true});
+  draw();
+}
+function finishDetailClose(){
+  if(selected!==null||detailPanel.classList.contains('is-open'))return;
+  clearTimeout(detailCloseTimer);detailCloseTimer=null;
+  detailPanel.hidden=true;
+  $('layout').classList.remove('detail-open');
+  $('detail').replaceChildren();
+  setDetailLoading(false);
 }
 function closeDetail(){
   closeSatLightbox();
+  if(selected===null)return;
   selected=null;selectedRecord=null;detailNodes=null;detailKey='';
-  $('detailPanel').hidden=true;
-  $('layout').classList.remove('detail-open');
-  $('detail').replaceChildren();
+  // Stop updating the content, but keep it visible during the exit transition.
+  detailPanel.classList.remove('is-open');
+  detailPanel.inert=true;
   draw();canvas.focus({preventScroll:true});
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches){finishDetailClose();return;}
+  detailCloseTimer=setTimeout(finishDetailClose,320);
 }
+detailPanel.addEventListener('transitionend',e=>{
+  if(e.target===detailPanel&&e.propertyName==='transform'&&selected===null)finishDetailClose();
+});
 $('closeDetail').addEventListener('click',closeDetail);
 document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if($('satLightbox').open){e.preventDefault();closeSatLightbox();}else if(selected!==null){e.preventDefault();closeDetail();}});
 
@@ -652,6 +709,10 @@ function dateLabel(raw){if(!raw)return dt('unknown');const m=/^\+?(\d{4})-(\d{2}
 function externalLink(text,url){const a=document.createElement('a');a.textContent=text;a.href=url;a.target='_blank';a.rel='noopener noreferrer';return a;}
 function plainMarkup(value){return new DOMParser().parseFromString(String(value||''),'text/html').body.textContent.trim();}
 function imageFilename(uri){try{const u=new URL(uri);if(u.hostname!=='commons.wikimedia.org')return '';return decodeURIComponent(u.pathname.split('/').pop()).replace(/_/g,' ');}catch{return '';}}
+function refreshSelectedDetail(){
+  // Async completions can belong to an old selection; render only the current one.
+  queueMicrotask(()=>{if(selected!==null)renderDetail(new Date());});
+}
 function metadataFor(s){
  const key=s.id+'|'+language;
  if(detailCache.has(key))return detailCache.get(key);
@@ -676,7 +737,7 @@ function metadataFor(s){
  const rows=(await r.json()).results?.bindings||[];
  const items=[...new Set(rows.map(x=>x.item?.value).filter(Boolean))];
  if(items.length===1){const values=k=>[...new Set(rows.map(x=>x[k]?.value).filter(Boolean))];const dates=values('launch');state.data={url:items[0].replace(/^http:/,'https:'),date:dates.length===1?dates[0]:'',owner:values('operatorLabel').join(' / ')||values('ownerLabel').join(' / ')||values('countryLabel').join(' / '),image:imageFilename(values('image')[0]),description:values('description')[0]||'',article:values('article')[0]||'',articleEn:values('articleEn')[0]||''};}
- }catch{}finally{state.pending=false;}})();
+ }catch{}finally{state.pending=false;refreshSelectedDetail();}})();
  return state;
 }
 // Wikipedia article introductions. Exact articles are identified via the NORAD-matched
@@ -740,7 +801,7 @@ function wikiDetailFor(s,info,metadata){
  const result=await wikiExtract(lang,a.title,loc);if(result){state.data={...result,series:false};return;}
  }
  if(info){const result=await wikiSeriesExtract(info[0],loc);if(result)state.data={...result,series:true};}
- }finally{state.pending=false;}})();return state;
+ }finally{state.pending=false;refreshSelectedDetail();}})();return state;
 }
 
 function commonsImage(file){
@@ -758,10 +819,12 @@ function commonsImage(file){
  let full=thumb;
  try{const url=new URL(i.url);if(url.protocol==='https:'&&['upload.wikimedia.org','thumb.wikimedia.org'].includes(url.hostname))full=url.href;}catch{}
  const licenseURL=m.LicenseUrl?.value;state.data={thumb,full,page:page.href,credit,lic,licenseURL:/^https?:\/\//.test(licenseURL||'')?licenseURL:''};
- }catch{}finally{state.pending=false;}})();return state;
+ }catch{}finally{state.pending=false;refreshSelectedDetail();}})();return state;
 }
 function createDetail(s){
  const box=$('detail');
+ $('detailPanel').scrollTop=0;
+ setDetailLoading(true);
  $('detailHeading').textContent=s.name;
  $('detailNorad').textContent='NORAD ID: '+s.id;
  const overview=document.createElement('div');overview.className='sat-overview';
@@ -772,7 +835,7 @@ function createDetail(s){
  const section=document.createElement('div');section.className='sat-info';const heading=document.createElement('b');heading.textContent=infoText('heading');const paragraph=document.createElement('p');const descNote=document.createElement('small');section.append(heading,paragraph,descNote);
  const live=document.createElement('div');live.className='sat-live';const altitude=document.createElement('div'),distance=document.createElement('div'),angles=document.createElement('div'),coords=document.createElement('div');live.append(altitude,distance,angles,coords);
  const sources=document.createElement('div');sources.className='sat-sources';box.replaceChildren(overview,section,live,sources);
- return {fields,picture,caption,paragraph,descNote,altitude,distance,angles,coords,sources,metaKey:null,imageKey:null};
+ return {fields,picture,caption,paragraph,descNote,altitude,distance,angles,coords,sources,metaKey:null,imageKey:null,metadataPending:false,imagePending:false};
 }
 // Remove extract formatting artifacts without changing the description text.
 function normalizeSatelliteDescription(text){
@@ -791,6 +854,7 @@ function updateDetailMetadata(s,nodes){
  const img=commonsImage(file),fallback=exactFile&&img&&!img.pending&&!img.data&&refFile&&refFile!==exactFile?commonsImage(refFile):null;
  const shown=fallback||img,reference=Boolean(!exactFile||fallback);
  const wiki=wikiDetailFor(s,info,state);
+ nodes.metadataPending=Boolean(state.pending||shown?.pending||wiki?.pending);
  const key=JSON.stringify([state.pending,data,shown?.pending,shown?.data,reference,wiki?.pending,wiki?.data]);
  if(nodes.metaKey===key)return;nodes.metaKey=key;
  nodes.fields.purpose.textContent=info?dt(info[1]):dt('unknown');
@@ -804,8 +868,20 @@ function updateDetailMetadata(s,nodes){
  nodes.descNote.append(externalLink('Wikipedia ↗',d.url),document.createTextNode(' · '),externalLink('CC BY-SA 4.0','https://creativecommons.org/licenses/by-sa/4.0/'));
  }else{nodes.descNote.textContent=wiki?.pending||state.pending?dt('loading'):'';}
  const imageKey=JSON.stringify([shown?.pending,shown?.data,reference,state.pending]);
- if(nodes.imageKey!==imageKey){nodes.imageKey=imageKey;nodes.caption.replaceChildren();nodes.picture.replaceChildren();
- if(shown?.data){const d=shown.data;const im=document.createElement('img');im.src=d.thumb;im.alt=reference?dt('reference'):dt('exactImage');im.referrerPolicy='no-referrer';im.onerror=()=>{if(im.isConnected)nodes.picture.textContent=dt('noImage');};const zoom=document.createElement('button');zoom.type='button';zoom.className='sat-image-zoom';zoom.setAttribute('aria-haspopup','dialog');zoom.append(im);zoom.addEventListener('click',()=>{if(im.complete&&im.naturalWidth>0)openSatLightbox(d,im.alt,nodes.caption);});nodes.picture.append(zoom);nodes.caption.append(document.createTextNode((reference?dt('reference'):dt('exactImage'))+' · '));nodes.caption.append(externalLink(d.credit||d.lic,d.page));if(d.credit&&d.lic){nodes.caption.append(document.createTextNode(' · '));nodes.caption.append(externalLink(d.lic,d.licenseURL||d.page));}}
+ if(nodes.imageKey!==imageKey){nodes.imageKey=imageKey;nodes.imagePending=false;nodes.caption.replaceChildren();nodes.picture.replaceChildren();
+ if(shown?.data){const d=shown.data;const im=document.createElement('img');im.alt=reference?dt('reference'):dt('exactImage');im.referrerPolicy='no-referrer';
+ nodes.imagePending=true;
+ let settled=false;
+ const finishImage=ok=>{
+   if(settled)return;settled=true;clearTimeout(imageTimeout);
+   if(nodes.imageKey!==imageKey)return;
+   nodes.imagePending=false;
+   if(!ok){nodes.picture.textContent=dt('noImage');nodes.caption.replaceChildren();im.removeAttribute('src');}
+   if(detailNodes===nodes&&selected!==null)setDetailLoading(nodes.metadataPending||nodes.imagePending);
+ };
+ const imageTimeout=setTimeout(()=>finishImage(false),12000);
+ im.onload=()=>finishImage(true);im.onerror=()=>finishImage(false);
+ const zoom=document.createElement('button');zoom.type='button';zoom.className='sat-image-zoom';zoom.setAttribute('aria-haspopup','dialog');zoom.append(im);zoom.addEventListener('click',()=>{if(im.complete&&im.naturalWidth>0)openSatLightbox(d,im.alt,nodes.caption);});nodes.picture.append(zoom);im.src=d.thumb;nodes.caption.append(document.createTextNode((reference?dt('reference'):dt('exactImage'))+' · '));nodes.caption.append(externalLink(d.credit||d.lic,d.page));if(d.credit&&d.lic){nodes.caption.append(document.createTextNode(' · '));nodes.caption.append(externalLink(d.lic,d.licenseURL||d.page));}}
  else nodes.picture.textContent=shown?.pending||state.pending?dt('loading'):dt('noImage');}
  nodes.sources.replaceChildren(externalLink(infoText('catalog')+' (NORAD '+s.id+')','https://celestrak.org/satcat/table-satcat.php?CATNR='+encodeURIComponent(s.id)));
  if(verified)nodes.sources.append(externalLink(dt('source')+': GSC',verified.source));if(data?.url)nodes.sources.append(externalLink(dt('source')+': Wikidata',data.url));
@@ -818,6 +894,7 @@ function renderDetail(now){
  const s=selectedRecord;if(!s)return;
  const key=s.id+'|'+language;if(detailKey!==key||!detailNodes){detailKey=key;detailNodes=createDetail(s);}
  updateDetailMetadata(s,detailNodes);
+ setDetailLoading(detailNodes.metadataPending||detailNodes.imagePending);
  // If the catalog no longer contains this satellite or its orbit cannot be
  // calculated, keep the descriptive details rather than showing stale live data.
  const labels=[['altitude','height'],['distance','range'],['angles','az'],['coords','subpoint']];
