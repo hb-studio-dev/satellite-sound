@@ -89,3 +89,59 @@ test('radar and legacy audio view filter can rotate to nadir without changing th
   near(result[1].el,75);near(result[1].az,90);
   assert.equal(scope.positionsAt(500,0,20,frame).map(s=>s.id).join(','),'nadir');
 });
+
+// Convert an actual optical-axis roll to the W3C canonical Euler ranges.
+// At gimbal/representation boundaries alpha, beta and gamma can all jump
+// even though the physical pointing direction is identical.
+function eulerFromFrame({right,up,forward}){
+  const deg=180/Math.PI,wrap=x=>((x+180)%360+360)%360-180;
+  let beta=Math.asin(Math.max(-1,Math.min(1,up[2])))*deg;
+  let alpha=Math.atan2(-up[0],up[1])*deg;
+  let gamma=Math.atan2(-right[2],-forward[2])*deg;
+  if(Math.abs(gamma)>90){alpha+=180;beta=wrap(180-beta);gamma=wrap(gamma+180);}
+  return {alpha:(alpha+360)%360,beta,gamma};
+}
+test('relative attitude holds optical axis and satellite membership through a full roll and compass flips',async()=>{
+  const app=mock();await app.telescope.events.click();
+  const frame=basis(quaternion(0,65,0));
+  const sky=[frame.forward,frame.forward.map((v,i)=>v*Math.cos(.2)+frame.right[i]*Math.sin(.2)),[0,0,1],[0,-1,0]];
+  const minDot=Math.cos(Math.PI/9),members=f=>sky.map(v=>inside(...v,f,minDot));
+  const initial=members(frame);
+  for(let roll=0;roll<=360;roll+=5){
+    const r=roll*Math.PI/180,c=Math.cos(r),s=Math.sin(r);
+    const rolled={forward:frame.forward,right:frame.right.map((v,i)=>c*v+s*frame.up[i]),up:frame.up.map((v,i)=>c*v-s*frame.right[i])};
+    const e=eulerFromFrame(rolled);
+    // Reproduce iOS top-edge heading, including a real 180° discontinuity.
+    const h=(Math.atan2(rolled.up[0],rolled.up[1])*180/Math.PI+360)%360;
+    vector(basis(quaternion(e.alpha,e.beta,e.gamma)).forward,frame.forward);
+    app.event({...e,webkitCompassHeading:h});app.advance(16);
+    const actual=app.compass.pose();
+    vector(actual.forward,frame.forward);
+    assert.deepEqual(members(actual),initial);
+    near(project(...sky[1],actual).a, .4*180/Math.PI);
+    const target=basis(app.compass.poseTarget);
+    vector(target.right,rolled.right);vector(target.up,rolled.up);
+    near((project(...sky[1],target).az-(90+roll)+540)%360-180,0);
+  }
+  assert.equal(app.compass.yawOffset,0);
+  // Turning the optical axis itself must still change the view.
+  app.event({alpha:90,beta:65,gamma:0,webkitCompassHeading:270});app.advance(1000);
+  assert.ok(app.compass.pose().forward[0]<-.9);
+});
+test('compass flips or invalid readings do not move the telescope, and disabling reanchors it',async()=>{
+  const app=mock();await app.telescope.events.click();app.event({alpha:20,webkitCompassHeading:340});
+  const before=app.compass.pose().forward;
+  for(let i=0;i<20;i++){app.event({alpha:20,webkitCompassHeading:160});app.advance(100);vector(app.compass.pose().forward,before);}
+  app.event({alpha:35,webkitCompassHeading:-1});app.advance(1000);
+  assert.ok(app.compass.pose().forward[0]<before[0]);
+  app.telescope.events.click();await app.telescope.events.click();
+  app.event({alpha:20,webkitCompassHeading:160});assert.equal(app.compass.yawOffset,-180);
+});
+test('alternating absolute and relative sensor streams cannot change the chosen coordinate reference',async()=>{
+  const app=mock();await app.telescope.events.click();app.event({absolute:true,alpha:0});
+  const before=app.compass.pose().forward;
+  app.event({absolute:false,alpha:180,webkitCompassHeading:0});app.advance(1000);
+  vector(app.compass.pose().forward,before);
+  app.event({absolute:true,alpha:90});app.advance(1000);
+  assert.ok(app.compass.pose().forward[0]<-.999);
+});

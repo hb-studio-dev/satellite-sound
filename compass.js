@@ -7,31 +7,18 @@
       this.button=button;this.status=status;this.enabled=false;this.pending=false;
       this.onFailure=onFailure;this.onSuccess=onSuccess;this.generation=0;
       this.telescopeButton=telescopeButton;this.telescopeRequested=false;this.telescopeEnabled=false;
-      this.poseTarget=null;this.poseValue=null;this.yawOffset=null;this.poseTime=performance.now();this.failedTelescope=false;
+      this.poseTarget=null;this.poseValue=null;this.yawOffset=null;this.poseSource=null;this.poseTime=performance.now();this.failedTelescope=false;
       this.angle=0;this.target=0;this.lastTime=performance.now();this.hasReading=false;
       this.onOrientation=e=>{
         if(!this.pending&&!this.enabled)return;
         let h;
         if(Number.isFinite(e.webkitCompassHeading)&&e.webkitCompassHeading>=0&&!(e.webkitCompassAccuracy<0))h=e.webkitCompassHeading;
         else if((e.absolute||e.type==='deviceorientationabsolute')&&Number.isFinite(e.alpha))h=360-e.alpha;
-        // A temporary invalid compass reading must not stop pose tracking.
-        // Once anchored, relative alpha can bridge the gap.
         if(Number.isFinite(h)){this.rawHeading=h;this.updateTarget();}
-        else if(!this.hasReading||this.yawOffset===null||!Number.isFinite(e.alpha))return;
-        if([e.beta,e.gamma].every(Number.isFinite)){
-          // Prefer an earth-referenced alpha. Safari also exposes a compass
-          // heading when alpha is relative; use that to anchor the yaw.
-          const absolute=(e.absolute||e.type==='deviceorientationabsolute')&&Number.isFinite(e.alpha);
-          if(!absolute&&Number.isFinite(h)&&Number.isFinite(e.alpha)){
-            const offset=wrap(-h-e.alpha);
-            this.yawOffset=this.yawOffset===null?offset:this.yawOffset+wrap(offset-this.yawOffset)*.2;
-          }
-          const alpha=absolute?e.alpha:Number.isFinite(e.alpha)&&this.yawOffset!==null?e.alpha+this.yawOffset:-h;
-          if(Number.isFinite(alpha)){
-            this.poseTarget=SatelliteTelescope.quaternion(alpha,e.beta,e.gamma);
-            if(!this.poseValue)this.poseValue=this.poseTarget.slice();
-          }
-        }
+        const updated=this.updatePose(e,h);
+        // Compass alone still requires a heading. Once the telescope has an
+        // anchored pose, it can track rotation through temporary compass loss.
+        if(!Number.isFinite(h)&&!updated)return;
         if(this.telescopeRequested&&!this.poseTarget)return;
         const first=!this.hasReading;
         if(first){this.angle=this.target;this.hasReading=true;}
@@ -43,6 +30,28 @@
       this.onScreen=()=>{if(this.enabled)this.updateTarget();};
       button.addEventListener('click',()=>this.toggle());
       telescopeButton?.addEventListener('click',()=>this.toggleTelescope());
+    }
+    updatePose(e,h){
+      if(![e.alpha,e.beta,e.gamma].every(Number.isFinite))return false;
+      const absolute=Boolean(e.absolute||e.type==='deviceorientationabsolute');
+      const source=absolute?'absolute':'relative';
+      // Do not alternate between two different earth reference frames.
+      if(this.poseSource&&source!==this.poseSource)return false;
+      if(!absolute&&this.yawOffset===null){
+        if(!Number.isFinite(h))return false;
+        // Anchor the sensor-fused relative attitude to the compass ONCE.
+        // webkitCompassHeading can flip by 180° as the phone rolls or its
+        // top edge crosses vertical; re-applying it to Euler alpha would
+        // falsely rotate the entire viewing cone. Keep this world reference
+        // fixed until the user turns the mode off (then it can be calibrated
+        // again). All subsequent motion comes from the complete attitude.
+        this.yawOffset=wrap(-h-e.alpha);
+      }
+      this.poseSource=source;
+      const alpha=absolute?e.alpha:e.alpha+this.yawOffset;
+      this.poseTarget=SatelliteTelescope.quaternion(alpha,e.beta,e.gamma);
+      if(!this.poseValue)this.poseValue=this.poseTarget.slice();
+      return true;
     }
     setTelescopeActive(active){
       if(active&&!this.telescopeEnabled){this.poseValue=this.poseTarget.slice();this.poseTime=performance.now();}
@@ -114,7 +123,7 @@
     }
     stop(){
       ++this.generation;clearTimeout(this.timeout);this.pending=false;this.enabled=false;this.hasReading=false;this.angle=this.target=0;
-      this.telescopeRequested=false;this.setTelescopeActive(false);this.poseValue=this.poseTarget=this.yawOffset=null;
+      this.telescopeRequested=false;this.setTelescopeActive(false);this.poseValue=this.poseTarget=this.yawOffset=this.poseSource=null;
       this.button.setAttribute('aria-pressed','false');this.report('');
       window.removeEventListener('deviceorientationabsolute',this.onOrientation);
       window.removeEventListener('deviceorientation',this.onOrientation);
