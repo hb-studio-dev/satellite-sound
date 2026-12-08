@@ -1,0 +1,15 @@
+name: SATELLITONE PR preview signal
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, closed, ready_for_review]
+# This workflow is only a notification. It has no token permissions,
+# secrets, checkout, cache, or artifact upload.
+permissions: {}
+jobs:
+  notify:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify the trusted Pages workflow
+        run: echo "Same-repository pull request changed"

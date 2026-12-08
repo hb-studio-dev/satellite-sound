@@ -7,6 +7,12 @@ repository are published as separate static snapshots:
 - PR #1: https://hb-studio-dev.github.io/satellite-sound/previews/pr-1/
 
 Opening, updating, reopening or closing a same-repository PR rebuilds previews.
+The read-only **SATELLITONE PR preview signal** workflow runs on
+`pull_request` without checkout, secrets, artifacts, or token permissions.
+The default-branch **Satellite Sound - Update and Deploy** workflow runs
+after the signal completes successfully for a same-repository PR. It uses
+only trusted main-branch tools and independently enumerates open PRs.
+It does not run `pull_request_target` or require changing the Actions policy.
 A regular production deployment also rebuilds them. Closed PRs are removed;
 preview publication does not merge any PR's source into main.
 
