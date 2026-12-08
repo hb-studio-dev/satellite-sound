@@ -37,9 +37,8 @@
       if(i)lines.push('—— Last hidden interval ——','Hidden: '+((i.show-i.hide)/1000).toFixed(1)+' s',i.result||'Waiting for fresh worklet report…');
       this.debugText.textContent=lines.join('\n');
     }
-    // Load metadata and the reverb first. Decode the much larger set of
-    // samples directly into the worklet during setup, rather than keep two
-    // complete copies of the decoded library in memory on an iPhone.
+    // Prepare the entire library without opening or resuming a real-time
+    // AudioContext. The trusted playback gesture is still required to play.
     async preload(){
       this.button.disabled=true;this.loading.hidden=false;
       try{
@@ -50,17 +49,49 @@
           file('./audio/manifest.json').then(r=>r.json()),file('./audio/ku100.json').then(r=>r.json()),
           file(CFG.irPath).then(r=>r.arrayBuffer()).then(b=>decoder.decodeAudioData(b))
         ]);
-        this.manifest=manifest;this.hrtf=hrtf;this.ir=ir;
-        this.ready=true;this.button.disabled=this.busy;this.loading.hidden=true;
-      }catch(e){console.error(e);this.loading.hidden=true;this.report('Audio loading failed. Reload to retry.');}
+        this.hrtf=hrtf;this.ir=ir;
+        this.assets=['long','short'].flatMap(kind=>manifest[kind].map(url=>({kind,url})));
+        await this.decodeAssets(decoder);
+        // Precompute the expected 48 kHz filter bank as well. A device that
+        // chooses another rate can rebuild only the bank after the gesture.
+        this.progress.removeAttribute('value');
+        this.bank=await this.buildBank(48000,decoder,message=>{
+          this.loading.querySelector('span').textContent=message;
+        });
+        this.ready=true;this.button.disabled=this.busy;
+      }catch(e){
+        this.assets=[];this.bank=null;
+        console.error(e);this.report('Audio loading failed. Reload to retry.');
+      }finally{this.loading.hidden=true;}
     }
-    async buildBank(rate){
+    async decodeAssets(decoder){
+      const jobs=this.assets.filter(asset=>!asset.pcm?.byteLength);
+      let cursor=0,done=0;
+      this.progress.max=jobs.length||1;this.progress.value=0;
+      const label=this.loading.querySelector('span');
+      let failure;
+      await Promise.all(Array.from({length:2},async()=>{
+        while(!failure&&cursor<jobs.length){
+          const asset=jobs[cursor++];
+          try{
+            const buffer=await decoder.decodeAudioData(await (await file(asset.url)).arrayBuffer());
+            if(buffer.numberOfChannels!==1)throw Error('Expected mono: '+asset.url);
+            // Store one transferable PCM copy, not both AudioBuffer and PCM.
+            asset.rate=buffer.sampleRate;asset.pcm=buffer.getChannelData(0).slice();
+            this.progress.value=++done;label.textContent='Loading audio… '+done+' / '+jobs.length;
+            await pause();
+          }catch(e){failure=e;}
+        }
+      }));
+      if(failure)throw failure;
+    }
+    async buildBank(rate,context,progress=message=>this.report(message)){
       const n=fftSize(rate),fft=new FFT(n),cols=360/AZ_STEP,bank=new Float32Array((R_STEPS+1)*cols*n*4);
       // Reuse the original KU100 minimum-phase HRTF generation, then sample
       // its impulse responses into a compact, interpolated frequency-domain bank.
       for(let r=0;r<=R_STEPS;r++){
         for(let a=0;a<cols;a++){
-          const h=makeHrtf(this.ctx,this.hrtf,a*AZ_STEP,r/R_STEPS);
+          const h=makeHrtf(context,this.hrtf,a*AZ_STEP,r/R_STEPS);
           for(let ch=0;ch<2;ch++){
             const data=h.getChannelData(ch),re=new Float32Array(n),im=new Float32Array(n);
             for(let i=0;i<Math.ceil(data.length*rate/48000);i++){
@@ -73,13 +104,14 @@
             bank.set(re,off);bank.set(im,off+n);
           }
         }
-        this.report('Preparing background audio… '+(r+1)+' / '+(R_STEPS+1));await pause();
+        progress('Preparing background audio… '+(r+1)+' / '+(R_STEPS+1));await pause();
       }
       return bank;
     }
     async setupBackground(){
       await this.ctx.audioWorklet.addModule('./background-processor.js?v=remap-2');
-      const bank=await this.buildBank(this.ctx.sampleRate);
+      const rate=this.ctx.sampleRate;
+      const bank=rate===48000&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx);
       const node=new AudioWorkletNode(this.ctx,'satellite-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2],processorOptions:{config:CFG}});
       this.worklet=node;
       node.onprocessorerror=()=>{this.report('Background audio processor failed. Reload to retry.');this.active=false;this.finishRemap();clearInterval(this.syncTimer);this.button.setAttribute('aria-pressed','false');this.renderDiagnostics();};
@@ -94,31 +126,35 @@
         else if(m.type==='meters'){this.activeMeterIds=new Set(m.meters.map(x=>x[0]));for(const [id,value] of m.meters)this.meters.set(id,value);}
       };
       node.connect(this.mix,0,0);node.connect(this.send,1,0);
-      node.port.postMessage({type:'assets-begin',bank},[bank.buffer]);
-      // Transfer one buffer at a time; avoid duplicating the whole decoded library.
-      const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;
-      const decoder=new Offline(2,1,48000);
-      const jobs=['long','short'].flatMap(kind=>this.manifest[kind].map(url=>({kind,url})));
-      let cursor=0,done=0;
-      this.loading.hidden=false;this.progress.max=jobs.length;this.progress.value=0;
-      const label=this.loading.querySelector('span');
       try{
-        await Promise.all(Array.from({length:2},async()=>{
-          while(cursor<jobs.length){
-            const {kind,url}=jobs[cursor++];
-            const buffer=await decoder.decodeAudioData(await (await file(url)).arrayBuffer());
-            if(buffer.numberOfChannels!==1)throw Error('Expected mono: '+url);
-            const pcm=buffer.getChannelData(0).slice();
-            node.port.postMessage({type:'asset',kind,asset:{url,rate:buffer.sampleRate,pcm}},[pcm.buffer]);
-            this.progress.value=++done;label.textContent='Loading audio… '+done+' / '+jobs.length;
-            await pause();
-          }
-        }));
+        // Normally every asset is already decoded. A retry after a failed
+        // worklet transfer may need to restore the detached buffers.
+        if(this.assets.some(asset=>!asset.pcm?.byteLength)){
+          this.loading.hidden=false;
+          const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+          await this.decodeAssets(new Offline(2,1,48000));
+        }
+        node.port.postMessage({type:'assets-begin',bank},[bank.buffer]);
+        this.bank=null;
+        for(const {kind,url,rate,pcm} of this.assets){
+          node.port.postMessage({type:'asset',kind,asset:{url,rate,pcm}},[pcm.buffer]);
+        }
         node.port.postMessage({type:'assets-end'});
         await ready;
+        // The worklet now owns the PCM. Drop detached references.
+        this.assets=[];
       }finally{clearTimeout(timeout);this.loading.hidden=true;}
-      // PCM data lives in the rendering engine. Release the redundant decoded copies.
-      this.buffers={long:[],short:[]};
+    }
+    ensureBackground(){
+      // A navigation can cancel playback while initialization is pending;
+      // subsequent clicks must wait on the same initialization, not bypass it.
+      if(this.setupPromise)return this.setupPromise;
+      if(this.worklet)return Promise.resolve();
+      this.setupPromise=this.setupBackground().catch(e=>{
+        this.worklet?.disconnect();this.worklet=null;this.loading.hidden=true;
+        throw Error(e.message+' (retry or reload)');
+      }).finally(()=>{this.setupPromise=null;});
+      return this.setupPromise;
     }
     async toggle({waitForPreload=false}={}){
       if(this.busy||(!this.ready&&!waitForPreload))return;
@@ -140,7 +176,7 @@
         if(!current())return;
         if(!this.ready||this.ctx.state!=='running')throw Error('Audio unavailable');
         if(!this.output)this.setupGraph();
-        if(!this.worklet){try{await this.setupBackground();}catch(e){this.worklet?.disconnect();this.worklet=null;this.loading.hidden=true;throw Error(e.message+' (retry or reload)');}}
+        await this.ensureBackground();
         if(!current())return;
         clearTimeout(this.stopTimer);
         if(this.hasPlayed)this.resetReverb();
