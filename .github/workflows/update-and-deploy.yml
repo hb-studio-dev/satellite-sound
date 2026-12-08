@@ -119,6 +119,8 @@ jobs:
           path: _site
   deploy:
     needs: build
+    # update_orbits is intentionally skipped on PR previews and normal pushes.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       pages: write
