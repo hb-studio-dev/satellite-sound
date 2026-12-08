@@ -17,9 +17,9 @@ on:
       - satellites.csv
       - update_satellites.py
       - .github/workflows/update-and-deploy.yml
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, closed]
+  workflow_run:
+    workflows: [SATELLITONE PR preview signal]
+    types: [completed]
   schedule:
     - cron: '17 */4 * * *'
   workflow_dispatch:
@@ -34,17 +34,15 @@ concurrency:
   group: satellite-pages
   cancel-in-progress: false
 jobs:
-  build:
-    # Only trusted branches in this repository may publish a preview. Never run PR code here.
+  update_orbits:
+    # Only scheduled/manual runs can write orbital data back to main.
     if: >-
       github.ref == 'refs/heads/main' &&
-      (github.event_name != 'schedule' || vars.CELESTRAK_ENABLED == 'true') &&
-      (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository)
+      vars.CELESTRAK_ENABLED == 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pages: read
-      pull-requests: read
     steps:
       - uses: actions/checkout@v6
         with:
@@ -54,7 +52,6 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
       - name: Update shared orbital data
-        if: vars.CELESTRAK_ENABLED == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         env:
           PERSIST_UPDATE_STATE: '1'
           RESUME: ${{ inputs.resume }}
@@ -74,6 +71,29 @@ jobs:
             git push origin HEAD:main
           fi
           exit "$result"
+  build:
+    needs: update_orbits
+    # workflow_run executes from the default branch. Never use its PR checkout,
+    # artifacts, or caches; only the trusted main builder reads static Git blobs.
+    if: >-
+      !cancelled() &&
+      (needs.update_orbits.result == 'success' || needs.update_orbits.result == 'skipped') &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'schedule' || vars.CELESTRAK_ENABLED == 'true') &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Prepare site
