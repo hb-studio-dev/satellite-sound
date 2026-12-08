@@ -163,6 +163,26 @@ main .work-credit{padding:0 5px max(0px,env(safe-area-inset-bottom))}
 .language-option{display:block;width:100%;text-align:left;border:0;border-radius:4px;background:transparent;padding:7px 10px;white-space:nowrap}
 .language-option[aria-selected="true"]{color:var(--accent);background:#173d3b}
 .language-option:hover,.language-option:focus-visible{background:#263747;outline:1px solid var(--accent);outline-offset:-1px}
+
+/* Permission recovery uses the existing radar palette and native dialog focus handling. */
+#permissionHelpButton[hidden]{display:none}
+#permissionHelp{box-sizing:border-box;width:min(520px,calc(100% - 28px));max-height:calc(100% - 28px);margin:auto;padding:24px;border:1px solid #345064;border-radius:12px;background:#101a26;color:var(--ink);overflow:auto;box-shadow:0 12px 56px #0008}
+#permissionHelp::backdrop{background:#06101bd9}
+#permissionHelp[open]{animation:permission-in .2s ease-out}
+@keyframes permission-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){#permissionHelp[open]{animation:none}}
+.permission-top{display:flex;align-items:start;justify-content:space-between;gap:12px}
+.permission-top h2{font-size:20px;line-height:1.4;margin:4px 0 12px;font-weight:500}
+#permissionClose{flex:none;width:36px;height:36px;padding:0;font-size:22px;line-height:1}
+#permissionReason{color:var(--ink);margin:0 0 14px}
+#permissionPlatform{display:block;color:var(--accent);font-size:12px;letter-spacing:.04em}
+#permissionSteps{margin:12px 0 16px;padding-left:1.5em;display:grid;gap:10px}
+#permissionNote{font-size:12px;margin:10px 0 18px}
+.permission-actions{display:flex;flex-wrap:wrap;gap:8px}
+.permission-actions button{flex:1 1 auto;min-height:44px}
+#permissionHelp a{font-size:12px;display:inline-block;margin-top:12px}
+@media(max-width:420px){#permissionHelp{padding:18px}}
+
 </style>
 <script src="./vendor/satellite.min.js"></script>
 </head>
@@ -172,7 +192,7 @@ main .work-credit{padding:0 5px max(0px,env(safe-area-inset-bottom))}
 <div class="work-credit"><div>An audiovisual work by HB Studio.</div><div>© 2026 HB Studio.</div></div>
 </section>
 <main>
-<header><div class="radar-brand"><h1 class="brand-title">SATELLITONE</h1><p class="brand-subtitle">Soundscape from Orbiting Satellites</p></div><div class="header-tools"><button class="mode-button" id="soundMode" type="button" aria-pressed="false" disabled>Sound Mode</button><button class="mode-button" id="remapSound" type="button" title="Randomize satellite sound assignments" disabled>Remap Sound</button><button class="mode-button" id="compassMode" type="button" aria-pressed="false">Compass Mode</button><span class="mode-status" id="soundStatus" role="status" hidden></span><span class="mode-status" id="compassStatus" role="status" hidden></span><div class="language-control"><span id="languageLabel" data-i18n="lang">言語</span><div class="language-picker" id="languagePicker"><select id="language" aria-label="Language"><option value="auto">自動</option><option value="ja">日本語</option><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="ko">한국어</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="es">Español</option><option value="pt">Português</option><option value="it">Italiano</option><option value="ru">Русский</option></select><button class="language-trigger" id="languageTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="languagePopup" aria-labelledby="languageLabel languageValue" hidden><span id="languageValue"></span></button><div class="language-popup" id="languagePopup" role="listbox" aria-labelledby="languageLabel" hidden></div></div></div></div></header>
+<header><div class="radar-brand"><h1 class="brand-title">SATELLITONE</h1><p class="brand-subtitle">Soundscape from Orbiting Satellites</p></div><div class="header-tools"><button class="mode-button" id="soundMode" type="button" aria-pressed="false" disabled>Sound Mode</button><button class="mode-button" id="remapSound" type="button" title="Randomize satellite sound assignments" disabled>Remap Sound</button><button class="mode-button" id="compassMode" type="button" aria-pressed="false">Compass Mode</button><button class="mode-button" id="permissionHelpButton" type="button" hidden>Permission help</button><span class="mode-status" id="soundStatus" role="status" hidden></span><span class="mode-status" id="compassStatus" role="status" hidden></span><div class="language-control"><span id="languageLabel" data-i18n="lang">言語</span><div class="language-picker" id="languagePicker"><select id="language" aria-label="Language"><option value="auto">自動</option><option value="ja">日本語</option><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="ko">한국어</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="es">Español</option><option value="pt">Português</option><option value="it">Italiano</option><option value="ru">Русский</option></select><button class="language-trigger" id="languageTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="languagePopup" aria-labelledby="languageLabel languageValue" hidden><span id="languageValue"></span></button><div class="language-popup" id="languagePopup" role="listbox" aria-labelledby="languageLabel" hidden></div></div></div></div></header>
 <div class="layout" id="layout">
 <section class="sky-panel"><p id="radarError" role="alert" hidden></p><canvas id="radar" tabindex="0" data-i18n-aria="radar" aria-label="北を上とした天頂レーダー。中心は天頂、外周は視野角の境界。"></canvas></section>
 <aside class="panel detail-panel" id="detailPanel" aria-labelledby="detailHeading" hidden>
@@ -207,12 +227,23 @@ Observer coordinates are not sent to the orbital data provider.
 </div>
 </main>
 <div id="audioLoading" role="status" aria-live="polite"><div><span>Loading audio…</span><progress id="audioProgress" max="44"></progress></div></div>
-<script src="./compass.js"></script>
+<script src="./compass.js?v=permission-help-1"></script>
 <script src="./background-dsp.js?v=remap-2"></script>
 <dialog id="satLightbox" aria-label="Satellite image">
 <button id="closeSatLightbox" type="button" aria-label="閉じる" autofocus>×</button>
 <figure><img id="satLightboxImage" alt="" referrerpolicy="no-referrer"><figcaption id="satLightboxCaption"></figcaption></figure>
 </dialog>
+
+<dialog id="permissionHelp" aria-labelledby="permissionTitle" aria-describedby="permissionReason">
+  <div class="permission-top"><div><div class="eyebrow">SATELLITONE</div><h2 id="permissionTitle"></h2></div><button type="button" id="permissionClose" aria-label="Close">×</button></div>
+  <p id="permissionReason"></p>
+  <span id="permissionPlatform"></span>
+  <ol id="permissionSteps"></ol>
+  <p id="permissionNote"></p>
+  <div class="permission-actions"><button type="button" class="primary" id="permissionRetry" autofocus></button><button type="button" id="permissionDismiss"></button></div>
+  <a id="permissionDocs" target="_blank" rel="noopener noreferrer" hidden></a>
+</dialog>
+<script src="./permission-help.js"></script>
 <script type="module">
 import './sound-config.js?v=config-1';
 // Load one JSON snapshot before creating either engine or enabling Listen.
@@ -275,26 +306,22 @@ const canvas=$('radar'),ctx=canvas.getContext('2d');
 const SAMPLE_MS=1000;
 const MOTION_EPSILON = 1e-8;
 const fov=SatelliteSoundConfig.displayFov;
-const compass=new SatelliteCompass($('compassMode'),$('compassStatus'));
+const permissionHelp=new SatellitePermissionHelp({
+  language:()=>language,retry:kind=>{
+    if(kind==='location'){stopCurrentLocation();requestCurrentLocation(true);}
+    else compass.toggle();
+  }
+});
+const compass=new SatelliteCompass($('compassMode'),$('compassStatus'),{
+  onFailure:reason=>permissionHelp.report('compass',reason),
+  onSuccess:()=>permissionHelp.resolved('compass')
+});
 let sampleStart=null, sampleEnd=null, pairs=[];
 function invalidateSamples(){sampleStart=null;sampleEnd=null;pairs=[];}
 // Show only errors that prevent a meaningful radar display.
-const LOCATION_ERROR_MESSAGES={
-  ja:'現在地を取得できません。ブラウザの位置情報を許可して、ページを再読み込みしてください。',
-  en:'Could not get your location. Allow location access in your browser and reload the page.',
-  'zh-Hans':'无法获取当前位置。请允许浏览器访问位置信息，然后重新加载页面。',
-  'zh-Hant':'無法取得目前位置。請允許瀏覽器存取位置資訊，然後重新載入頁面。',
-  ko:'현재 위치를 가져올 수 없습니다. 브라우저에서 위치 접근을 허용하고 페이지를 새로고침하세요.',
-  fr:'Impossible de vous localiser. Autorisez la localisation dans votre navigateur et rechargez la page.',
-  de:'Standort nicht verfügbar. Erlauben Sie den Standortzugriff im Browser und laden Sie die Seite neu.',
-  es:'No se pudo obtener tu ubicación. Permite el acceso a la ubicación en el navegador y recarga la página.',
-  pt:'Não foi possível obter a sua localização. Permita o acesso à localização no navegador e recarregue a página.',
-  it:'Impossibile ottenere la posizione. Consenti l’accesso alla posizione nel browser e ricarica la pagina.',
-  ru:'Не удалось определить местоположение. Разрешите доступ к геолокации в браузере и обновите страницу.'
-};
 function showStatus(){
   const el=$('radarError');
-  const message=locationError?(LOCATION_ERROR_MESSAGES[language]||LOCATION_ERROR_MESSAGES.en):
+  const message=locationError?permissionHelp.locationStatus():
     (!records.length&&lastError?t(lastError.key)+(lastError.detail?' ('+t(lastError.detail)+')':''):'');
   el.textContent=message;el.hidden=!message;
 }
@@ -307,28 +334,34 @@ function stopCurrentLocation(){
     locationWatchId=null;
   }
 }
-function requestCurrentLocation(){
-  if(locationWatchId!==null)return;
+function requestCurrentLocation(force=false){
+  if(locationWatchId!==null||(!force&&permissionHelp.issues.location))return;
   const generation=++locationWatchGeneration;
   // Keep the last valid observer during temporary GPS loss (e.g. a tunnel).
-  const fail=()=>{
+  const fail=(error,reason)=>{
     if(generation!==locationWatchGeneration)return;
-    locationError=!observer;showStatus();
+    reason=reason||(error?.code===1?'denied':error?.code===3?'timeout':'unavailable');
+    // A transient GPS failure after a valid fix should not interrupt listening.
+    if(observer&&(reason==='timeout'||reason==='unavailable'))return;
+    locationError=true;showStatus();
+    if(reason==='denied'||reason==='insecure'||reason==='unsupported')stopCurrentLocation();
+    permissionHelp.report('location',reason);
   };
-  if(!navigator.geolocation){fail();return;}
+  if(!window.isSecureContext){fail(null,'insecure');return;}
+  if(!navigator.geolocation){fail(null,'unsupported');return;}
   try{
     locationWatchId=navigator.geolocation.watchPosition(p=>{
       if(generation!==locationWatchGeneration)return;
       const {latitude,longitude,altitude}=p.coords;
       if(!Number.isFinite(latitude)||!Number.isFinite(longitude)||Math.abs(latitude)>90||Math.abs(longitude)>180){fail();return;}
       const next={latitude:latitude*RAD,longitude:longitude*RAD,height:Number.isFinite(altitude)?altitude/1000:0};
-      locationError=false;showStatus();
+      locationError=false;showStatus();permissionHelp.resolved('location');
       if(observer&&observer.latitude===next.latitude&&observer.longitude===next.longitude&&observer.height===next.height)return;
       // Recompute both prediction samples for the new location. Radar and
       // audio share these samples, so both follow the moving observer.
       observer=next;invalidateSamples();tick();
-    },fail,{enableHighAccuracy:true,timeout:15000,maximumAge:0});
-  }catch(e){fail();}
+    },error=>fail(error),{enableHighAccuracy:true,timeout:15000,maximumAge:0});
+  }catch(e){fail(e,e?.name==='SecurityError'||e?.name==='NotAllowedError'?'denied':'unavailable');}
 }
 // Quoted fields, embedded commas, CRLF and BOM are supported.
 function parseCSV(text){let rows=[],row=[],field='',quoted=false; text=text.replace(/^\uFEFF/,'');for(let i=0;i<text.length;i++){const c=text[i];if(quoted){if(c==='"'&&text[i+1]==='"'){field+='"';i++;}else if(c==='"'){quoted=false;}else field+=c;}else if(c==='"'&&field===''){quoted=true;}else if(c===','){row.push(field);field='';}else if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(field);if(row.some(Boolean))rows.push(row);row=[];field='';}else field+=c;}if(quoted)throw Error('csvQuotes');if(field||row.length){row.push(field);rows.push(row);}const header=rows.shift()?.map(x=>x.trim())||[];const required=['OBJECT_NAME','EPOCH','NORAD_CAT_ID','MEAN_MOTION','ECCENTRICITY','INCLINATION','RA_OF_ASC_NODE','ARG_OF_PERICENTER','MEAN_ANOMALY','BSTAR','MEAN_MOTION_DOT','MEAN_MOTION_DDOT'];if(!required.every(x=>header.includes(x)))throw Error('csvFormat');return rows.filter(r=>r.length===header.length).map(r=>Object.fromEntries(header.map((k,i)=>[k,r[i]])));}
@@ -995,6 +1028,7 @@ $('language').onchange=()=>{
   language=languageChoice==='auto'?detectLanguage(navigator.languages?.length?navigator.languages:[navigator.language]):languageChoice;
   numberLocale=language;
   translateStatic();
+  permissionHelp.refresh();
   showStatus();
   tick();draw();
 };
@@ -1151,8 +1185,8 @@ function startRadar(){
 }
 function showView(radar){
   document.documentElement.dataset.view=radar?'sky':'landing';
-  if(radar){startRadar();draw();}else{
-    stopCurrentLocation();
+  if(radar){startRadar();permissionHelp.flush();draw();}else{
+    stopCurrentLocation();permissionHelp.reset();locationError=false;showStatus();
     sound.cancelStart();
     if(compass.enabled||compass.pending)compass.stop();
     if($('satLightbox').open)closeSatLightbox();
