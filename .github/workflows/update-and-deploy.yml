@@ -12,9 +12,13 @@ on:
       - vendor/**
       - audio/**
       - generate_audio_manifest.py
+      - build_pr_previews.py
       - satellites.csv
       - update_satellites.py
       - .github/workflows/update-and-deploy.yml
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, closed]
   schedule:
     - cron: '17 */4 * * *'
   workflow_dispatch:
@@ -30,11 +34,16 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.CELESTRAK_ENABLED == 'true')
+    # Only trusted branches in this repository may publish a preview. Never run PR code here.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'schedule' || vars.CELESTRAK_ENABLED == 'true') &&
+      (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pages: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v6
         with:
@@ -44,7 +53,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
       - name: Update shared orbital data
-        if: vars.CELESTRAK_ENABLED == 'true' && github.event_name != 'push'
+        if: vars.CELESTRAK_ENABLED == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         env:
           PERSIST_UPDATE_STATE: '1'
           RESUME: ${{ inputs.resume }}
@@ -78,6 +87,11 @@ jobs:
           else
             echo '::warning::No orbital CSV yet. Enable approved data access and run the workflow.'
           fi
+      - name: Build trusted PR previews
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_REPOSITORY: ${{ github.repository }}
+        run: python3 build_pr_previews.py _site
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site
