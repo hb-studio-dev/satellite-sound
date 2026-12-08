@@ -3,8 +3,9 @@
   'use strict';
   const wrap=a=>((a+180)%360+360)%360-180;
   window.SatelliteCompass=class {
-    constructor(button,status){
+    constructor(button,status,{onFailure=()=>{},onSuccess=()=>{}}={}){
       this.button=button;this.status=status;this.enabled=false;this.pending=false;
+      this.onFailure=onFailure;this.onSuccess=onSuccess;this.generation=0;
       this.angle=0;this.target=0;this.lastTime=performance.now();this.hasReading=false;
       this.onOrientation=e=>{
         if(!this.pending&&!this.enabled)return;
@@ -13,9 +14,10 @@
         else if((e.absolute||e.type==='deviceorientationabsolute')&&Number.isFinite(e.alpha))h=360-e.alpha;
         else return;
         this.rawHeading=h;this.updateTarget();
-        if(!this.hasReading){this.angle=this.target;this.hasReading=true;}
+        const first=!this.hasReading;
+        if(first){this.angle=this.target;this.hasReading=true;}
         this.pending=false;this.enabled=true;this.button.setAttribute('aria-pressed','true');
-        this.report('');clearTimeout(this.timeout);
+        this.report('');clearTimeout(this.timeout);if(first)this.onSuccess();
       };
       this.onScreen=()=>{if(this.enabled)this.updateTarget();};
       button.addEventListener('click',()=>this.toggle());
@@ -33,20 +35,30 @@
     async toggle(){
       if(this.enabled||this.pending){this.stop();return;}
       this.pending=true;this.report('Waiting for compass…');
+      const generation=++this.generation;
+      const fail=reason=>{
+        if(generation!==this.generation)return;
+        this.stop();this.onFailure(reason);
+      };
       try{
+        if(!window.isSecureContext){fail('insecure');return;}
         const O=window.DeviceOrientationEvent;
-        if(!O)throw Error('Compass unavailable');
-        if(typeof O.requestPermission==='function'&&await O.requestPermission()!=='granted')throw Error('Compass permission denied');
-        if(!this.pending)return;
+        if(!O){fail('unsupported');return;}
+        if(typeof O.requestPermission==='function'){
+          const permission=await O.requestPermission(true);
+          if(generation!==this.generation)return;
+          if(permission!=='granted'){fail('denied');return;}
+        }
+        if(!this.pending||generation!==this.generation)return;
         window.addEventListener('deviceorientationabsolute',this.onOrientation);
         window.addEventListener('deviceorientation',this.onOrientation);
         window.addEventListener('orientationchange',this.onScreen);
         screen.orientation?.addEventListener('change',this.onScreen);
-        this.timeout=setTimeout(()=>{if(this.pending){this.stop();this.report('Absolute compass unavailable.');}},6000);
-      }catch(e){this.stop();this.report(e.message);}
+        this.timeout=setTimeout(()=>{if(this.pending)fail('unavailable');},6000);
+      }catch(e){fail(e?.name==='NotAllowedError'||e?.name==='SecurityError'?'denied':'unavailable');}
     }
     stop(){
-      clearTimeout(this.timeout);this.pending=false;this.enabled=false;this.hasReading=false;this.target=0;
+      ++this.generation;clearTimeout(this.timeout);this.pending=false;this.enabled=false;this.hasReading=false;this.target=0;
       this.button.setAttribute('aria-pressed','false');this.report('');
       window.removeEventListener('deviceorientationabsolute',this.onOrientation);
       window.removeEventListener('deviceorientation',this.onOrientation);
