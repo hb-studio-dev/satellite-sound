@@ -5,7 +5,7 @@
     updateMs: 50, lookahead: .25, smoothing: .035,
     filterInterval: .10, filterWarmup: .035, filterFade: .12, filterUpdatesPerTick: 2,
     sourceFade: .025, retireFade: .20,
-    meterAttack: .025, meterRelease: 4.0, masterMeterRelease: 1.2, meterWindow: 2048,
+    meterAttack: .025, meterRelease: 4.0, masterMeterRelease: .4, meterWindow: 2048,
     meterDbMin: -60, meterDbMax: 0, markerExpansion: 13,
     bloomBase: 8, bloomExpansion: 24,
     ...window.SatelliteSoundConfig

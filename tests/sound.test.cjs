@@ -151,7 +151,7 @@ test('fader marker measures the louder ear, releases faster and rests on mute or
   left.sample=-right.sample;
   assert.ok(Math.abs(engine.masterMarkerLevel(1100)-loud)<1e-6);
   left.sample=right.sample=0;
-  assert.ok(Math.abs(engine.masterMarkerLevel(2100)-loud*Math.exp(-1/1.2))<1e-6);
+  assert.ok(Math.abs(engine.masterMarkerLevel(2100)-loud*Math.exp(-1/.4))<1e-6);
   engine.volumeLevel=0;
   assert.equal(engine.masterMarkerLevel(2200),0);
   left.sample=.01;engine.volumeLevel=1;
