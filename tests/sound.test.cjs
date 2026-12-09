@@ -276,3 +276,16 @@ test('master fades in over three seconds from first playback, including restart'
   assert.deepEqual(events,[['set',0,11.025],['ramp',1,14.025]]);
   s.stop();
 });
+
+test('legacy engine waits for pending first source and cancels future starts on exit',async()=>{
+  ctx.currentTime=1;
+  const engine=Object.assign(Object.create(SatelliteSound.prototype),{ctx,retiring:new Set()});
+  const v={kind:'long',asset:{buffer:{duration:20}},input:new Node(),gain:new Node(),sources:new Set(),next:2,firstPending:true};
+  engine.schedule(v,1.8);assert.equal(v.sources.size,0);
+  ctx.currentTime=1.98;engine.schedule(v,1.98);
+  assert.equal(v.sources.size,1);
+  const {src,at}=[...v.sources][0];assert.ok(at>=2);
+  // Avoid asynchronous graph disposal in this focused scheduling assertion.
+  const timer=global.setTimeout;try{global.setTimeout=()=>0;engine.retire(v,1.98);}finally{global.setTimeout=timer;}
+  assert.deepEqual(src.stops,[1.98]);
+});

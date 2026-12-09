@@ -42,5 +42,9 @@
   "master": {
     "gain": 0.1,
     "fadeInSeconds": 3
+  },
+  "entryDelaySeconds": {
+    "min": 0,
+    "max": 2
   }
 }

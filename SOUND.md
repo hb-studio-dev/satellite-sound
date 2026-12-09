@@ -25,6 +25,7 @@ Edit [config.json](config.json), push to main and reload after Pages deployment.
 | short.volume.center / displayEdge | Linear amplitude gains at the center and radar edge, joined by a cosine curve. |
 | short.reverb.min / max | Wet ratio (0–1) at minAltitudeKm and maxAltitudeKm; linear interpolation/clamping. |
 | short.reverb.minAltitudeKm / maxAltitudeKm | Satellite height range in km. |
+| entryDelaySeconds.min / max | Random delay (seconds) before first playback on each entry into the audible cone, for both short and long. Pending sounds are canceled on exit. |
 | short.repeatGapSeconds.min / max | Random silent gap in seconds after a sample ends. |
 | long.volume.center / displayEdge / audioEdge | Linear amplitude gains at the center, radar edge and audio edge; two cosine segments. Keep audioEdge at 0 for a smooth fade to silence. |
 | long.reverb.center / displayEdge / audioEdge | Wet ratios (0–1) at the center, radar edge and audio edge. |

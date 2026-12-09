@@ -109,7 +109,7 @@
       return bank;
     }
     async setupBackground(){
-      await this.ctx.audioWorklet.addModule('./background-processor.js?v=precision-dsp-1');
+      await this.ctx.audioWorklet.addModule('./background-processor.js?v=entry-delay-1');
       const rate=this.ctx.sampleRate;
       const bank=rate===48000&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx);
       const node=new AudioWorkletNode(this.ctx,'satellite-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2],processorOptions:{config:CFG,dsp:new URLSearchParams(location.search).get('dsp')==='js'?'js':'auto'}});

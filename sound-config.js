@@ -23,8 +23,11 @@
     const shortGapMax=number(sg.max,'short.repeatGapSeconds.max',shortGapMin,3600);
     const longRepeatMin=number(li.min,'long.repeatIntervalRatio.min',.1,10);
     const longRepeatMax=number(li.max,'long.repeatIntervalRatio.max',longRepeatMin,10);
+    const entry=raw.entryDelaySeconds||{min:0,max:2};
+    const entryDelayMin=number(entry.min,'entryDelaySeconds.min',0,3600);
+    const entryDelayMax=number(entry.max,'entryDelaySeconds.max',entryDelayMin,3600);
     return Object.freeze({
-      displayFov,audioFov,irPath,
+      displayFov,audioFov,irPath,entryDelayMin,entryDelayMax,
       shortLevelCenter:val(sv.center,'short.volume.center'),
       shortLevelAtDisplayEdge:val(sv.displayEdge,'short.volume.displayEdge'),
       shortWetMin,shortWetMax,shortDistanceMin,shortDistanceMax,shortGapMin,shortGapMax,

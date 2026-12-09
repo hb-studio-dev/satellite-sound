@@ -39,3 +39,11 @@ test('invalid or missing settings are rejected',()=>{
     r=>r.long.repeatIntervalRatio.min=0
   ]){const r=structuredClone(raw);mutate(r);assert.throws(()=>normalize(r),/config.json/);}
 });
+
+test('entry delay defaults to zero through two seconds and validates bounds',()=>{
+  const c=normalize(require('../config.json'));
+  assert.equal(c.entryDelayMin,0);assert.equal(c.entryDelayMax,2);
+  const r=structuredClone(raw);delete r.entryDelaySeconds;
+  assert.equal(normalize(r).entryDelayMax,2);
+  r.entryDelaySeconds={min:2,max:1};assert.throws(()=>normalize(r),/entryDelaySeconds/);
+});

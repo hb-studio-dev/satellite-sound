@@ -210,7 +210,7 @@
           ramp(edge.gain,0,now,end);
           try{src.stop(end);}catch{}
         }
-        v.asset=asset;v.next=end;
+        v.asset=asset;v.next=v.firstPending?Math.max(v.next,end):end;
       }
       await new Promise(resolve=>setTimeout(resolve,Math.ceil(CFG.retireFade*1000)+100));
     }
@@ -275,7 +275,7 @@
       analyser.connect(dry).connect(this.mix);analyser.connect(send).connect(this.send);
       const a=2*(90-s.el),az=s.az-this.heading(),r=clamp(a/CFG.audioFov);
       const v={id:s.id,kind,asset,input,gain,dry,send,spatial,analyser,filter:null,transition:null,
-        lastAz:az,lastR:r,lastFilter:now,next:now+.025,sources:new Set(),retired:false};
+        lastAz:az,lastR:r,lastFilter:now,next:now+Math.max(.025,random(CFG.entryDelayMin,CFG.entryDelayMax)),firstPending:true,sources:new Set(),retired:false};
       v.filter=this.createFilter(v,az,r,1);
       this.updateVoice(v,s,now);return v;
     }
@@ -338,6 +338,8 @@
     schedule(v,now){
       const c=this.ctx,buffer=v.asset.buffer,d=buffer.duration;
       if(v.next<now-.10)v.next=now+.015; // never replay a backlog after a suspended/background tab
+      // Do not queue the first sound far ahead: a satellite can leave the cone.
+      if(v.firstPending&&v.next>now+.025)return;
       // Bounded look-ahead; long sources overlap naturally without cutting the previous tail.
       for(let i=0;v.next<=now+CFG.lookahead&&i<8;i++){
         const src=c.createBufferSource(),edge=c.createGain();
@@ -346,10 +348,10 @@
         const f=Math.min(CFG.sourceFade,d/4);
         edge.gain.setValueAtTime(0,at);edge.gain.linearRampToValueAtTime(1,at+f);
         edge.gain.setValueAtTime(1,at+d-f);edge.gain.linearRampToValueAtTime(0,at+d);
-        const item={src,edge};v.sources.add(item);
+        const item={src,edge,at};v.sources.add(item);
         src.onended=()=>{v.sources.delete(item);src.disconnect();edge.disconnect();};
         v.next=at+(v.kind==='long'?d*random(CFG.longRepeatMin,CFG.longRepeatMax):d+random(CFG.shortGapMin,CFG.shortGapMax));
-        src.start(at);
+        src.start(at);v.firstPending=false;
         if(this.fadeInPending){
           this.fadeInPending=false;
           // Anchor the fade to playback, even if location/data loading delayed it.
@@ -362,7 +364,7 @@
       if(v.retired)return;v.retired=true;this.retiring.add(v);
       const end=Math.max(now,this.ctx.currentTime)+CFG.retireFade;
       ramp(v.gain.gain,0,now,end);
-      for(const {src} of v.sources){try{src.stop(end);}catch{}}
+      for(const {src,at} of v.sources){try{src.stop(at>now?now:end);}catch{}}
       // Disconnect only after AudioContext time has crossed the fade. Wall time
       // alone is unsafe when audio is suspended or the render thread stalls.
       const cleanup=()=>{

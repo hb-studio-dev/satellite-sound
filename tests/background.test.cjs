@@ -168,3 +168,24 @@ test('cached ECF coordinates avoid SGP4 while hidden and expired data falls back
   send(p,{type:'records-begin'});send(p,{type:'records-chunk',records});send(p,{type:'records-end'});
   assert.equal(p.orbitBlocks.length,0);
 });
+
+test('entry delay is independent per satellite, canceled on exit and redrawn on re-entry',()=>{
+  const cfg=SatelliteConfig.normalize(require('../config.json'));
+  const p=createProcessor(cfg);setup(p);
+  const ids=['A','B','C'];p.candidates=new Set(ids.map(id=>({id})));
+  let visible=new Set(ids);
+  p.position=s=>visible.has(s.id)?{id:s.id,az:25,a:20,alt:1000,moving:s.id!=='B',orbit:s.id==='B'?'other':'leo'}:null;
+  const original=Math.random;let seq=[0,.1,0,.5,0,.95,0,.25];
+  try{
+    Math.random=()=>seq.shift()??.5;
+    p.control(0);
+    const [a,b,c]=ids.map(id=>p.voices.get(id));
+    assert.deepEqual([a.next,b.next,c.next],[9600,48000,91200]);
+    p.renderVoice(a,0);assert.equal(p.events,0);
+    visible.delete('B');p.frames=4800;p.control(100);
+    assert.ok(b.retired);p.renderVoice(b,48000);assert.equal(p.events,0);
+    visible.add('B');p.control(100);assert.equal(p.voices.get('B').next,28800);
+    p.renderVoice(a,9600);assert.equal(p.events,1);
+    assert.ok(a.next>9600);assert.equal(a.firstPending,false);
+  }finally{Math.random=original;}
+});
