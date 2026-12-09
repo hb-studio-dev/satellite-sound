@@ -248,14 +248,14 @@ Observer coordinates are not sent to the orbital data provider.
 </dialog>
 <script src="./permission-help.js"></script>
 <script type="module">
-import './sound-config.js?v=config-3';
+import './sound-config.js?v=config-4';
 // Load one JSON snapshot before creating either engine or enabling Listen.
 try{
   const response=await fetch('./config.json',{cache:'no-cache'});
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
-  await import('./sound.js?v=radar-depth-1');
-  await import('./background-sound.js?v=precision-dsp-1');
+  await import('./sound.js?v=entry-delay-1');
+  await import('./background-sound.js?v=entry-delay-1');
 }catch(error){
   console.error(error);
   const message='Configuration error: '+error.message;
