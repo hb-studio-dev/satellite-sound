@@ -2,17 +2,21 @@
 """Run from CLI/cron only. Publish a validated shared CSV atomically."""
 import argparse
 import csv
+import errno
 import fcntl
 import gzip
+import http.client
 import io
 import json
 import math
 import os
 from pathlib import Path
 import sys
+import socket
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent
@@ -81,6 +85,34 @@ def fetch():
                 data = f.read(MAX_BYTES+1)
         return data
 
+# Only positively identified transport failures are eligible for automatic retry.
+# CelesTrak requests a human investigation after ANY non-200 HTTP response,
+# including redirects and server errors. Do not treat those as transient.
+def is_transient_network_error(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return False
+    if isinstance(error, urllib.error.URLError):
+        return is_transient_network_error(error.reason)
+    if isinstance(error, (TimeoutError, ConnectionError,
+                          http.client.IncompleteRead, http.client.RemoteDisconnected)):
+        return True
+    if isinstance(error, socket.gaierror):
+        return error.errno == socket.EAI_AGAIN
+    return isinstance(error, OSError) and error.errno in {
+        errno.ETIMEDOUT, errno.ENETUNREACH, errno.EHOSTUNREACH,
+        errno.ENETDOWN, errno.EHOSTDOWN,
+    }
+
+
+def legacy_timeout_pause(state):
+    # Old versions paused even for timeouts and recorded only a message.
+    # Recover the known timeout state without clearing other safety pauses.
+    return (
+        state.get('paused') and 'error_kind' not in state
+        and state.get('error') in ('<urlopen error timed out>', 'timed out')
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--resume',action='store_true',help='Resume after investigating an error; still respects the two-hour interval')
@@ -102,12 +134,18 @@ def main():
             save_state(state)
             print(f'Imported {count} satellites. No network request.')
             return 0
+        if legacy_timeout_pause(state):
+            state['paused'] = False
+            state['error_kind'] = 'transient_network'
+            save_state(state)
+            print('Previous timeout is eligible for a scheduled retry.')
         if state.get('paused') and not args.resume:
             print('Updates paused after error; investigate, then use --resume. '+str(state.get('error','')),file=sys.stderr)
             return 1
         if args.resume:
             state['paused']=False
             state.pop('error',None)
+            state.pop('error_kind',None)
             save_state(state)
         now=time.time()
         last=float(state.get('last_attempt', TARGET.stat().st_mtime if TARGET.exists() else 0))
@@ -121,16 +159,30 @@ def main():
             subprocess.run(['git','add','--',STATE.name],cwd=ROOT,check=True)
             subprocess.run(['git','commit','-m','Record orbital data update attempt'],cwd=ROOT,check=True)
             subprocess.run(['git','push','origin','HEAD:main'],cwd=ROOT,check=True)
+        fetch_completed = False
         try:
             data=fetch()
+            fetch_completed = True
             count=validate(data)
             atomic_write(TARGET,data)
-            save_state({'last_attempt':now,'paused':False})
+            save_state({'last_attempt': max(now, time.time()), 'paused': False})
             print(f'Published {count} satellites to {TARGET}')
             return 0
         except Exception as e:
-            save_state({'last_attempt':now,'paused':True,'error':str(e)})
-            print(f'Update stopped: {e}. Existing CSV unchanged if download/validation failed. Investigate before --resume.',file=sys.stderr)
+            transient = not fetch_completed and is_transient_network_error(e)
+            save_state({
+                'last_attempt': max(now, time.time()),
+                'paused': not transient,
+                'error': str(e),
+                'error_kind': 'transient_network' if transient else 'manual_review',
+            })
+            if transient:
+                print(f'Temporary network failure: {e}. Existing CSV retained. '
+                      'Retry at the next eligible scheduled run (minimum two hours).',
+                      file=sys.stderr)
+            else:
+                print(f'Update stopped: {e}. Existing CSV unchanged if download/validation failed. '
+                      'Investigate before --resume.', file=sys.stderr)
             return 1
 
 if __name__=='__main__':
