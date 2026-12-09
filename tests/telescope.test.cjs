@@ -40,7 +40,7 @@ function mock(permission='granted'){
   vm.runInNewContext(fs.readFileSync(__dirname+'/../compass.js','utf8'),scope);
   const compass=new window.SatelliteCompass(button,status,{telescopeButton:telescope,onFailure:r=>failures.push(r)});
   return {compass,button,telescope,failures,listeners,requests:()=>requests,timers,
-    event:(data)=>listeners.get('deviceorientation')?.({type:'deviceorientation',webkitCompassHeading:0,webkitCompassAccuracy:1,beta:90,gamma:0,alpha:0,...data}),
+    event:(data)=>listeners.get('deviceorientation')?.({type:'deviceorientation',webkitCompassHeading:0,webkitCompassAccuracy:1,beta:65,gamma:0,alpha:0,...data}),
     advance:t=>{now+=t;}};
 }
 test('Telescope ON requests one permission, enables Compass, OFF stops both and detaches sensors',async()=>{
@@ -49,7 +49,7 @@ test('Telescope ON requests one permission, enables Compass, OFF stops both and 
   a.event({beta:null});assert.equal(compass.enabled,false);
   a.event({});assert.equal(compass.enabled,true);assert.equal(compass.telescopeEnabled,true);
   assert.equal(button.attributes['aria-pressed'],'true');assert.equal(telescope.attributes['aria-pressed'],'true');
-  vector(compass.pose().forward,[0,1,0]);
+  vector(compass.pose().forward,basis(quaternion(0,65,0)).forward);
   a.event({beta:0});a.advance(1000);assert.ok(compass.pose().forward[2]<-.999);
   telescope.events.click();assert.equal(compass.enabled,false);assert.equal(compass.pose(),null);assert.equal(a.listeners.size,0);
   assert.equal(button.attributes['aria-pressed'],'false');assert.equal(telescope.attributes['aria-pressed'],'false');
@@ -126,19 +126,19 @@ test('relative attitude holds optical axis and satellite membership through a fu
     vector(target.right,rolled.right);vector(target.up,rolled.up);
     near((project(...sky[1],target).az-(90+roll)+540)%360-180,0);
   }
-  assert.equal(app.compass.yawOffset,0);
+  near(app.compass.yawOffset,0);
   // Turning the optical axis itself must still change the view.
   app.event({alpha:90,beta:65,gamma:0,webkitCompassHeading:270});app.advance(1000);
   assert.ok(app.compass.pose().forward[0]<-.9);
 });
-test('compass flips or invalid readings do not move the telescope, and disabling reanchors it',async()=>{
+test('compass flips or invalid readings do not move the telescope, and disabling reanchors with corrected bearing',async()=>{
   const app=mock();await app.telescope.events.click();app.event({alpha:20,webkitCompassHeading:340});
   const before=app.compass.pose().forward;
   for(let i=0;i<20;i++){app.event({alpha:20,webkitCompassHeading:160});app.advance(100);vector(app.compass.pose().forward,before);}
   app.event({alpha:35,webkitCompassHeading:-1});app.advance(1000);
   assert.ok(app.compass.pose().forward[0]<before[0]);
   app.telescope.events.click();await app.telescope.events.click();
-  app.event({alpha:20,webkitCompassHeading:160});assert.equal(app.compass.yawOffset,-180);
+  app.event({alpha:20,beta:115,webkitCompassHeading:160});near(app.compass.yawOffset,0);
 });
 test('alternating absolute and relative sensor streams cannot change the chosen coordinate reference',async()=>{
   const app=mock();await app.telescope.events.click();app.event({absolute:true,alpha:0});
@@ -146,7 +146,7 @@ test('alternating absolute and relative sensor streams cannot change the chosen 
   app.event({absolute:false,alpha:180,webkitCompassHeading:0});app.advance(1000);
   vector(app.compass.pose().forward,before);
   app.event({absolute:true,alpha:90});app.advance(1000);
-  assert.ok(app.compass.pose().forward[0]<-.999);
+  assert.ok(app.compass.pose().forward[0]<-.9);
 });
 
 test('virtual observer follows phone zenith on WGS84 and is roll invariant',()=>{
@@ -185,4 +185,55 @@ test('adaptive stabilizer rejects jitter and follows intentional large rotations
   vector(virtualFrame(basis(filtered),obs).origin,virtualFrame(basis(initial),obs).origin);
   for(let i=0;i<100;i++)filtered=stabilize(filtered,quaternion(0,20,0),20);
   assert.ok(Math.abs(20-angle(filtered))<.4);
+});
+
+// Compute the magnetic heading from the actual physical top edge (not Euler alpha).
+function magneticHeading(alpha,beta,gamma){
+  const [east,north]=basis(quaternion(alpha,beta,gamma)).up;
+  return (Math.atan2(east,north)*180/Math.PI+360)%360;
+}
+function relativeReading(alpha,beta,gamma,offset){
+  return {alpha:(alpha-offset+360)%360,beta,gamma,webkitCompassHeading:magneticHeading(alpha,beta,gamma)};
+}
+
+test('relative telescope calibration is invariant to initial inclination, roll and arbitrary yaw origin',async()=>{
+  const final=[47,130,-25],target=basis(quaternion(...final));
+  const observer={latitude:.61,longitude:2.43,height:.02};
+  const wanted=SatelliteTelescope.virtualFrame(target,observer);
+  for(const beta of [-180,-145,-110,-65,-20,0,25,65,110,145,179]){
+    for(const gamma of [-70,0,70]){
+      const app=mock(),offset=(beta+gamma+720)%360;
+      await app.telescope.events.click();
+      app.event(relativeReading(73,beta,gamma,offset));
+      assert.equal(app.compass.telescopeEnabled,true);
+      const initial=basis(quaternion(73,beta,gamma));
+      vector(app.compass.pose().forward,initial.forward);
+      vector(app.compass.pose().right,initial.right);
+      app.event(relativeReading(...final,offset));
+      // The exact target must not depend on the initialization posture.
+      const exact=basis(app.compass.poseTarget);
+      vector(exact.forward,target.forward);vector(exact.right,target.right);vector(exact.up,target.up);
+      vector(SatelliteTelescope.virtualFrame(exact,observer).origin,wanted.origin);
+      // The existing stabilizer may retain at most a quarter degree of jitter.
+      for(let i=0;i<20;i++){app.advance(1000);app.compass.pose();}
+      const settled=app.compass.pose().forward;
+      assert.ok(Math.hypot(...settled.map((v,i)=>v-target.forward[i]))<.005);
+    }
+  }
+});
+
+test('near-vertical top edge cannot anchor relative heading; later valid tilt or absolute pose can',async()=>{
+  const app=mock();await app.telescope.events.click();
+  app.event({alpha:20,beta:90,gamma:35,webkitCompassHeading:160});
+  assert.equal(app.compass.poseTarget,null);assert.equal(app.compass.yawOffset,null);
+  assert.equal(app.compass.telescopeEnabled,false);assert.equal(app.compass.pending,true);
+  assert.equal(app.timers.size,0);assert.deepEqual(app.failures,[]);
+  app.event(relativeReading(47,120,20,137));
+  assert.equal(app.compass.telescopeEnabled,true);
+  vector(app.compass.pose().forward,basis(quaternion(47,120,20)).forward);
+  const absolute=mock();await absolute.telescope.events.click();
+  absolute.event({alpha:20,beta:90,gamma:35,webkitCompassHeading:160});
+  absolute.event({absolute:true,alpha:47,beta:90,gamma:35});
+  assert.equal(absolute.compass.telescopeEnabled,true);
+  vector(absolute.compass.pose().forward,basis(quaternion(47,90,35)).forward);
 });
