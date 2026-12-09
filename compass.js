@@ -39,13 +39,26 @@
       if(this.poseSource&&source!==this.poseSource)return false;
       if(!absolute&&this.yawOffset===null){
         if(!Number.isFinite(h))return false;
-        // Anchor the sensor-fused relative attitude to the compass ONCE.
-        // webkitCompassHeading can flip by 180° as the phone rolls or its
-        // top edge crosses vertical; re-applying it to Euler alpha would
-        // falsely rotate the entire viewing cone. Keep this world reference
-        // fixed until the user turns the mode off (then it can be calibrated
-        // again). All subsequent motion comes from the complete attitude.
-        this.yawOffset=wrap(-h-e.alpha);
+        // iOS reports the magnetic heading of the physical top edge, while
+        // alpha is an Euler angle in a relative world frame. When the top
+        // edge points downward, its horizontal projection reverses by 180°.
+        // Align the projected TOP vector, rather than alpha, to the compass.
+        const relative=SatelliteTelescope.basis(SatelliteTelescope.quaternion(e.alpha,e.beta,e.gamma));
+        const [east,north]=relative.up;
+        if(Math.hypot(east,north)<.15){
+          // A near-vertical top edge has no reliable horizontal bearing.
+          // Never lock an arbitrary heading here. Keep listening for a
+          // usable tilt (or an absolute pose) rather than showing a wrong sky.
+          if(this.telescopeRequested&&!this.poseTarget){
+            clearTimeout(this.timeout);
+            this.report('Tilt your phone slightly to calibrate Telescope Mode…');
+          }
+          return false;
+        }
+        const relativeHeading=Math.atan2(east,north)*180/Math.PI;
+        this.yawOffset=wrap(relativeHeading-h);
+        // Once aligned, follow the complete fused attitude. Re-applying noisy
+        // compass readings would reintroduce roll-dependent flips.
       }
       this.poseSource=source;
       const alpha=absolute?e.alpha:e.alpha+this.yawOffset;
