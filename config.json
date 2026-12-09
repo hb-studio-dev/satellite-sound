@@ -9,7 +9,7 @@
   "short": {
     "volume": {
       "center": 1,
-      "displayEdge": 0.8
+      "displayEdge": 0.9
     },
     "reverb": {
       "min": 0.25,
@@ -19,7 +19,7 @@
     },
     "repeatGapSeconds": {
       "min": 6,
-      "max": 12
+      "max": 14
     }
   },
   "long": {
@@ -31,8 +31,8 @@
     "reverb": {
       "center": 0,
       "deadZoneRatio": 0.1,
-      "displayEdge": 0.5,
-      "audioEdge": 1
+      "displayEdge": 0.3,
+      "audioEdge": 0.7
     },
     "repeatIntervalRatio": {
       "min": 0.7,
@@ -45,6 +45,6 @@
   },
   "entryDelaySeconds": {
     "min": 0,
-    "max": 5
+    "max": 10
   }
 }
