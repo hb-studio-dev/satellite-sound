@@ -203,7 +203,7 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
       const k=this.filterAlpha;let changed=false;
       for(let i=0;i<v.filter.length;i++){
         const old=v.filter[i];v.filter[i]=old+(v.target[i]-old)*k;
-        if(!Object.is(v.filter[i],old))changed=true;
+        if(v.filter[i]!==old||(old===0&&1/v.filter[i]!==1/old))changed=true;
       }
       v.filterMoving=changed;
     }
