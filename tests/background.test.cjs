@@ -180,12 +180,12 @@ test('entry delay is independent per satellite, canceled on exit and redrawn on 
     Math.random=()=>seq.shift()??.5;
     p.control(0);
     const [a,b,c]=ids.map(id=>p.voices.get(id));
-    assert.deepEqual([a.next,b.next,c.next],[9600,48000,91200]);
+    assert.deepEqual([a.next,b.next,c.next],[24000,120000,228000]);
     p.renderVoice(a,0);assert.equal(p.events,0);
     visible.delete('B');p.frames=4800;p.control(100);
-    assert.ok(b.retired);p.renderVoice(b,48000);assert.equal(p.events,0);
-    visible.add('B');p.control(100);assert.equal(p.voices.get('B').next,28800);
-    p.renderVoice(a,9600);assert.equal(p.events,1);
-    assert.ok(a.next>9600);assert.equal(a.firstPending,false);
+    assert.ok(b.retired);p.renderVoice(b,120000);assert.equal(p.events,0);
+    visible.add('B');p.control(100);assert.equal(p.voices.get('B').next,64800);
+    p.renderVoice(a,24000);assert.equal(p.events,1);
+    assert.ok(a.next>24000);assert.equal(a.firstPending,false);
   }finally{Math.random=original;}
 });
