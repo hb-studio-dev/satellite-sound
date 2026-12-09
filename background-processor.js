@@ -1,5 +1,7 @@
 import './vendor/satellite.min.js';
 import './background-dsp.js?v=remap-2';
+import './background-wasm-bytes.js?v=1';
+import './background-wasm-fft.js?v=1';
 import './sound-config.js?v=config-3';
 import './background-telescope-math.js?v=3';
 import './background-orbits.js?v=1';
@@ -14,8 +16,8 @@ const wrap=a=>((a+180)%360+360)%360-180;
 class Voice{
   constructor(s,kind,asset,now,n){
     this.id=s.id;this.kind=kind;this.asset=asset;this.next=now+Math.round(.025*sampleRate);this.sources=[];this.g=0;this.w=0;this.goal=0;this.wet=0;
-    this.history=new Float32Array(n);this.re=new Float32Array(n);this.im=new Float32Array(n);this.outR=new Float32Array(n);this.outI=new Float32Array(n);
-    this.filter=new Float32Array(n*4);this.target=new Float32Array(n*4);this.lastAz=NaN;this.lastR=NaN;this.lastFilter=-Infinity;this.meter=0;this.tailBlocks=0;this.retired=false;this.retireAt=Infinity;
+    this.history=new Float32Array(n);
+    this.filter=new Float32Array(n*4);this.target=new Float32Array(n*4);this.filterMoving=true;this.lastAz=NaN;this.lastR=NaN;this.lastFilter=-Infinity;this.meter=0;this.tailBlocks=0;this.retired=false;this.retireAt=Infinity;
   }
 }
 class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
@@ -25,6 +27,15 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     this.pose=null;this.virtualFrame=null;this.minDot=Math.cos(this.cfg.audioFov/2*RAD);
     this.minUp=Math.sin(Math.max(-90,90-this.cfg.audioFov/2-7.5)*RAD);
     this.n=fftSize(sampleRate);this.fft=new FFT(this.n);this.assets={long:[],short:[]};this.bank=null;this.records=[];this.observer=null;this.heading=0;this.headingTarget=0;this.fov=this.cfg.displayFov;this.voices=new Map();this.retiring=[];this.blocked=new Map();this.candidates=new Set();
+    // The scratch is reused sequentially for every voice. Initialize the small
+    // WASM module before rendering starts; JavaScript is a functional fallback.
+    this.wasm=null;
+    if(options.processorOptions.dsp!=='js'){
+      try{this.wasm=new globalThis.SatelliteWasmFFT(this.n,this.fft);}catch{}
+    }
+    this.scratch=this.wasm||{re:new Float32Array(this.n),im:new Float32Array(this.n),outR:new Float32Array(this.n),outI:new Float32Array(this.n)};
+    this.filterAlpha=1-Math.exp(-B/(sampleRate*.12));
+    this.meterAttack=Math.exp(-B/(sampleRate*.025));this.meterRelease=Math.exp(-B/(sampleRate*4));
     this.orbitBlocks=[];this.predictions=0;this.index=0;this.pass=null;this.nextPass=0;this.running=false;this.frames=0;this.positionUpdates=0;this.propagations=0;this.events=0;this.maxGap=0;this.gaps=0;this.lastWall=0;this.lastReport=0;this.lastMeter=0;this.nextControl=0;this.firstSound=null;this.visible=true;this.blockAt=0;this.mono=new Float32Array(B);this.dryL=new Float32Array(B);this.dryR=new Float32Array(B);this.wetL=new Float32Array(B);this.wetR=new Float32Array(B);this.master=new Float32Array(B);this.sendL=new Float32Array(B);this.sendR=new Float32Array(B);this.outL=new Float32Array(B);this.outR=new Float32Array(B);this.gain=new Float32Array(B);this.wets=new Float32Array(B);this.alpha=1-Math.exp(-1/(sampleRate*SMOOTH));this.epoch=0;this.remap=null;
     this.port.onmessage=({data:m})=>{try{
       if(m.type==='assets-begin'){this.assets={long:[],short:[]};this.bank=m.bank;}
@@ -68,7 +79,7 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     this.retiring.length=0;this.blocked.clear();
   }
   report(id){
-    this.port.postMessage({type:'telemetry',id,wall:Date.now(),seconds:this.frames/sampleRate,events:this.events,positionUpdates:this.positionUpdates,propagations:this.propagations,predictions:this.predictions,maxGap:this.maxGap,gaps:this.gaps,voices:this.voices.size,meters:Array.from(this.voices,([id,v])=>[id,v.meter]),catalog:this.records.length,passMs:this.lastPassMs||0});
+    this.port.postMessage({type:'telemetry',id,wall:Date.now(),seconds:this.frames/sampleRate,events:this.events,positionUpdates:this.positionUpdates,propagations:this.propagations,predictions:this.predictions,dsp:this.wasm?'wasm':'js',maxGap:this.maxGap,gaps:this.gaps,voices:this.voices.size,meters:Array.from(this.voices,([id,v])=>[id,v.meter]),catalog:this.records.length,passMs:this.lastPassMs||0});
   }
   // Predict positions in small batches, one next sample per satellite per sweep.
   advanceOrbit(now){
@@ -123,7 +134,7 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     const k00=(ri*cols+ai)*span,k01=(ri*cols+aj)*span,k10=((ri+1)*cols+ai)*span,k11=((ri+1)*cols+aj)*span;
     const b=this.bank,t=v.target;
     for(let j=0;j<span;j++)t[j]=(b[k00+j]*(1-at)+b[k01+j]*at)*(1-rt)+(b[k10+j]*(1-at)+b[k11+j]*at)*rt;
-    if(initial)v.filter.set(t);v.lastAz=az;v.lastR=r;v.lastFilter=this.frames;
+    if(initial){v.filter.set(t);v.filterMoving=true;}else v.filterMoving=true;v.lastAz=az;v.lastR=r;v.lastFilter=this.frames;
   }
   retire(v){
     v.retired=true;v.goal=0;v.retireAt=this.frames+Math.round(sampleRate*RETIRE);this.retiring.push(v);
@@ -177,18 +188,29 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
       this.gain[i]=v.g;this.wets[i]=v.w;power+=x*x*v.g*v.g;
     }
     const rms=Math.sqrt(power/B),target=rms>0?clamp((20*Math.log10(rms)+60)/60):0;
-    v.meter=target+(v.meter-target)*Math.exp(-B/(sampleRate*(target>v.meter?.025:4)));
+    v.meter=target+(v.meter-target)*(target>v.meter?this.meterAttack:this.meterRelease);
     // No FFT while a short sound is between events and its FIR history is silent.
     if(nonzero)v.tailBlocks=Math.ceil(n/B);
     else if(v.tailBlocks>0)v.tailBlocks--;
     else return;
-    v.re.set(h);v.im.fill(0);this.fft.run(v.re,v.im);
-    const k=1-Math.exp(-B/(sampleRate*.12));
-    for(let i=0;i<v.filter.length;i++)v.filter[i]+=(v.target[i]-v.filter[i])*k;
+    const {re,im,outR:rr,outI:ii}=this.scratch;
+    if(this.wasm)this.wasm.forward(h);
+    else{re.set(h);im.fill(0);this.fft.run(re,im);}
+    // Keep the exact original f32-rounded smoothing, but stop repeating it
+    // once every coefficient is unchanged by another step. A fresh target
+    // re-enables smoothing, including when a short source was silent.
+    if(v.filterMoving){
+      const k=this.filterAlpha;let changed=false;
+      for(let i=0;i<v.filter.length;i++){
+        const old=v.filter[i];v.filter[i]=old+(v.target[i]-old)*k;
+        if(!Object.is(v.filter[i],old))changed=true;
+      }
+      v.filterMoving=changed;
+    }
     for(let ch=0;ch<2;ch++){
-      const off=ch*n*2,fr=v.filter,rr=v.outR,ii=v.outI;
-      for(let i=0;i<n;i++){const r=v.re[i],im=v.im[i],a=fr[off+i],b=fr[off+n+i];rr[i]=r*a-im*b;ii[i]=im*a+r*b;}
-      this.fft.run(rr,ii,true);
+      const off=ch*n*2,fr=v.filter;
+      for(let i=0;i<n;i++){const r=re[i],m=im[i],a=fr[off+i],b=fr[off+n+i];rr[i]=r*a-m*b;ii[i]=m*a+r*b;}
+      if(this.wasm)this.wasm.inverse();else this.fft.run(rr,ii,true);
       const dry=ch?this.dryR:this.dryL,wet=ch?this.wetR:this.wetL;
       for(let i=0;i<B;i++){const y=rr[n-B+i]*this.gain[i];dry[i]+=y*(1-this.wets[i]);wet[i]+=y*this.wets[i];}
     }

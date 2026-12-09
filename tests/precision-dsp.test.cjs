@@ -1,0 +1,64 @@
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+require('../background-dsp.js');require('../background-wasm-bytes.js');require('../background-wasm-fft.js');
+require('../sound-config.js');require('../background-orbits.js');require('../background-telescope-math.js');
+const {FFT,fftSize}=SatelliteDSP,config=SatelliteConfig.normalize(require('./fixtures/reference-config.json'));
+function exact(a,b){assert.equal(Buffer.compare(Buffer.from(a.buffer,a.byteOffset,a.byteLength),Buffer.from(b.buffer,b.byteOffset,b.byteLength)),0);}
+test('WASM FFT matches reference Float32 bits at all supported common rates',()=>{
+  for(const rate of [22050,32000,44100,48000,88200,96000,192000]){
+    const n=fftSize(rate),f=new FFT(n),w=new SatelliteWasmFFT(n,f);
+    const h=Float32Array.from({length:n},(_,i)=>Math.sin(i*.712)*Math.cos(i*.23)+Math.sin(i*3401)*.04),r=h.slice(),im=new Float32Array(n);
+    f.run(r,im);w.forward(h);exact(w.re,r);exact(w.im,im);
+    // Complex-valued inverse input, not just a real-signal FFT round trip.
+    for(let i=0;i<n;i++){r[i]*=Math.cos(i*.2);im[i]*=Math.sin(i*.1);}
+    w.outR.set(r);w.outI.set(im);f.run(r,im,true);w.inverse();exact(w.outR,r);exact(w.outI,im);
+  }
+});
+const source=fs.readFileSync(__dirname+'/../background-processor.js','utf8').replace(/^import .*;$/gm,'');
+function processor(dsp='auto',enable=true,sourceCode=source){
+  let P;const scope={sampleRate:48000,SatelliteConfig,SatelliteDSP,SatelliteOrbits,SatelliteTelescope,SatelliteWasmFFT:enable?SatelliteWasmFFT:undefined,
+    registerProcessor:(name,p)=>P=p,AudioWorkletProcessor:class{constructor(){this.port={postMessage(){}};}},Float32Array,Math};
+  vm.createContext(scope);vm.runInContext(sourceCode,scope);
+  const V=vm.runInContext('Voice',scope);return {p:new P({processorOptions:{config,dsp}}),V};
+}
+global.window={SatelliteSoundConfig:config};require('../sound.js');
+const hrtf=JSON.parse(fs.readFileSync(__dirname+'/../audio/ku100.json','utf8'));
+const ctx={createBuffer:(channels,n,rate)=>{const a=Array.from({length:channels},()=>new Float32Array(n));return {getChannelData:i=>a[i],length:n,numberOfChannels:channels,sampleRate:rate};}};
+function filterAt(n,az,r){
+  const f=new FFT(n),result=new Float32Array(n*4),h=window.SatelliteSoundMath.makeHrtf(ctx,hrtf,az,r);
+  for(let ch=0;ch<2;ch++){const re=new Float32Array(n),im=new Float32Array(n);re.set(h.getChannelData(ch));f.run(re,im);result.set(re,ch*n*2);result.set(im,ch*n*2+n);}
+  return result;
+}
+// Reference from the previous render path: full smoothing and three FFTs.
+function referenceConvolve(p,v,history,gain,wets){
+  const n=p.n,B=128,r=history.slice(),m=new Float32Array(n),f=p.fft;f.run(r,m);
+  const k=1-Math.exp(-B/(48000*.12));
+  for(let i=0;i<v.filter.length;i++)v.filter[i]+=(v.target[i]-v.filter[i])*k;
+  const output=[];
+  for(let ch=0;ch<2;ch++){
+    const re=new Float32Array(n),im=new Float32Array(n),off=ch*n*2;
+    for(let i=0;i<n;i++){const a=v.filter[off+i],b=v.filter[off+n+i];re[i]=r[i]*a-m[i]*b;im[i]=m[i]*a+r[i]*b;}
+    f.run(re,im,true);const dry=new Float32Array(B),wet=new Float32Array(B);
+    for(let i=0;i<B;i++){const y=re[n-B+i]*gain[i];dry[i]+=y*(1-wets[i]);wet[i]+=y*wets[i];}
+    output.push(dry,wet);
+  }
+  return output;
+}
+function voice(p,V,filter){
+  const pcm=Float32Array.from({length:400000},(_,i)=>.2*Math.sin(i*.1)+.1*Math.cos(i*.047));
+  const v=new V({id:'x'},'long',{rate:48000,pcm},0,p.n);
+  v.next=Infinity;v.sources=[{at:0}];v.goal=.7;v.wet=.42;v.filter.set(filter);v.target.set(filter);return v;
+}
+test('real KU100 output is bit-identical for both WASM and JS, including changing filters',()=>{
+  const n=fftSize(48000),first=filterAt(n,30,.7),second=filterAt(n,147,.25),third=filterAt(n,265,.9);
+  for(const [mode,enable] of [['auto',true],['js',true],['auto',false]]){
+    const {p,V}=processor(mode,enable),v=voice(p,V,first),ref={filter:first.slice(),target:first.slice()};
+    assert.equal(Boolean(p.wasm),mode==='auto'&&enable);
+    for(let block=0;block<650;block++){
+      if(block===20||block===300){const f=block===20?second:third;v.target.set(f);v.filterMoving=true;ref.target.set(f);}
+      [p.dryL,p.wetL,p.dryR,p.wetR].forEach(a=>a.fill(0));
+      p.renderVoice(v,block*128);
+      const expected=referenceConvolve(p,ref,v.history,p.gain,p.wets);
+      [p.dryL,p.wetL,p.dryR,p.wetR].forEach((a,i)=>exact(a,expected[i]));exact(v.filter,ref.filter);
+    }
+  }
+});

@@ -4,6 +4,8 @@ global.satellite=satellite;global.sampleRate=48000;
 global.AudioWorkletProcessor=class {constructor(){this.messages=[];this.port={postMessage:m=>this.messages.push(m)};}};
 let Processor;global.registerProcessor=(n,p)=>Processor=p;
 require('../background-dsp.js');
+require('../background-wasm-bytes.js');
+require('../background-wasm-fft.js');
 require('../sound-config.js');
 require('../background-telescope-math.js');
 require('../background-orbits.js');
