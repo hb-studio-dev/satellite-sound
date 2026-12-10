@@ -14,11 +14,11 @@ test('WASM FFT matches reference Float32 bits at all supported common rates',()=
   }
 });
 const source=fs.readFileSync(__dirname+'/../background-processor.js','utf8').replace(/^import .*;$/gm,'');
-function processor(dsp='auto',enable=true,sourceCode=source){
+function processor(dsp='auto',enable=true,sourceCode=source,assetCount=0){
   let P;const scope={sampleRate:48000,SatelliteConfig,SatelliteDSP,SatelliteOrbits,SatelliteTelescope,SatelliteWasmFFT:enable?SatelliteWasmFFT:undefined,
     registerProcessor:(name,p)=>P=p,AudioWorkletProcessor:class{constructor(){this.port={postMessage(){}};}},Float32Array,Math};
   vm.createContext(scope);vm.runInContext(sourceCode,scope);
-  const V=vm.runInContext('Voice',scope);return {p:new P({processorOptions:{config,dsp}}),V};
+  const V=vm.runInContext('Voice',scope);return {p:new P({processorOptions:{config,dsp,assetCount}}),V};
 }
 global.window={SatelliteSoundConfig:config};require('../sound.js');
 const hrtf=JSON.parse(fs.readFileSync(__dirname+'/../audio/ku100.json','utf8'));
@@ -43,10 +43,10 @@ function referenceConvolve(p,v,history,gain,wets){
   }
   return output;
 }
-function voice(p,V,filter){
+function voice(p,V,filter,storage=null){
   const pcm=Float32Array.from({length:400000},(_,i)=>.2*Math.sin(i*.1)+.1*Math.cos(i*.047));
-  const v=new V({id:'x'},'long',{rate:48000,pcm},0,p.n);
-  v.next=Infinity;v.sources=[{at:0}];v.goal=.7;v.wet=.42;v.filter.set(filter);v.target.set(filter);return v;
+  const v=new V({id:'x'},'long',{rate:48000,pcm},0,p.n,.025,storage);
+  v.next=Infinity;v.sources=[0];v.goal=.7;v.wet=.42;v.filter.set(filter);v.target.set(filter);return v;
 }
 test('real KU100 output is bit-identical for both WASM and JS, including changing filters',()=>{
   const n=fftSize(48000),first=filterAt(n,30,.7),second=filterAt(n,147,.25),third=filterAt(n,265,.9);
@@ -60,5 +60,26 @@ test('real KU100 output is bit-identical for both WASM and JS, including changin
       const expected=referenceConvolve(p,ref,v.history,p.gain,p.wets);
       [p.dryL,p.wetL,p.dryR,p.wetR].forEach((a,i)=>exact(a,expected[i]));exact(v.filter,ref.filter);
     }
+  }
+});
+
+test('resident WASM filters, envelopes and mixed output exactly match the JS fallback',()=>{
+  const a=processor('auto',true,source,2),b=processor('js');
+  const f=filterAt(a.p.n,52,.83),next=filterAt(a.p.n,121,.4);
+  const va=voice(a.p,a.V,f,a.p.wasm.voiceStorage()),vb=voice(b.p,b.V,f);
+  assert.equal(va.filter.buffer,a.p.wasm.memory.buffer);
+  for(const v of [va,vb]){v.asset.rate=44100;v.sources=[0,777,1900];}
+  // Includes overlapping sources, fractional source positions, changing gain,
+  // wet amounts and filter targets. Neither path shares the reference state.
+  for(let block=0;block<350;block++){
+    if(block===20||block===180)for(const v of [va,vb]){
+      v.goal=block===20?.24:.91;v.wet=block===20?.8:.12;
+      v.target.set(block===20?next:f);v.filterMoving=true;
+    }
+    for(const {p} of [a,b])for(const k of ['dryL','dryR','wetL','wetR'])p[k].fill(0);
+    a.p.renderVoice(va,block*128);b.p.renderVoice(vb,block*128);
+    for(const k of ['dryL','dryR','wetL','wetR','gain','wets'])exact(a.p[k],b.p[k]);
+    exact(va.history,vb.history);exact(va.filter,vb.filter);
+    assert.equal(va.g,vb.g);assert.equal(va.w,vb.w);assert.equal(va.meter,vb.meter);
   }
 });

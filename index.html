@@ -231,7 +231,7 @@ Observer coordinates are not sent to the orbital data provider.
 <script src="./background-telescope-math.js?v=3"></script>
 <script src="./compass.js?v=telescope-6"></script>
 <script src="./background-dsp.js?v=remap-2"></script>
-<script src="./background-orbits.js?v=1"></script>
+<script src="./background-orbits.js?v=2"></script>
 <dialog id="satLightbox" aria-label="Satellite image">
 <button id="closeSatLightbox" type="button" aria-label="閉じる" autofocus>×</button>
 <figure><img id="satLightboxImage" alt="" referrerpolicy="no-referrer"><figcaption id="satLightboxCaption"></figcaption></figure>
@@ -255,7 +255,7 @@ try{
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
   await import('./sound.js?v=entry-delay-1');
-  await import('./background-sound.js?v=entry-delay-1');
+  await import('./background-sound.js?v=dsp-pool-1');
 }catch(error){
   console.error(error);
   const message='Configuration error: '+error.message;

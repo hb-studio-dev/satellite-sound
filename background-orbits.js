@@ -10,11 +10,14 @@
     const u=(ms-b.start)/STEP,j=Math.min(CHUNK/STEP-1,Math.floor(u)),t=u-j,t2=t*t,t3=t2*t;
     const w0=(-t+2*t2-t3)/2,w1=1-2.5*t2+1.5*t3,w2=(t+4*t2-3*t3)/2,w3=(-t2+t3)/2;
     const stride=count*3,base=j*stride,d=b.data;
-    return i=>{
+    return (i,out)=>{
       const k=base+i*3;
-      const v=c=>w0*d[k+c]+w1*d[k+stride+c]+w2*d[k+2*stride+c]+w3*d[k+3*stride+c];
-      const x=v(0),y=v(1),z=v(2);
-      return Number.isFinite(x)&&Number.isFinite(y)&&Number.isFinite(z)?{x,y,z}:null;
+      const x=w0*d[k]+w1*d[k+stride]+w2*d[k+2*stride]+w3*d[k+3*stride];
+      const y=w0*d[k+1]+w1*d[k+stride+1]+w2*d[k+2*stride+1]+w3*d[k+3*stride+1];
+      const z=w0*d[k+2]+w1*d[k+stride+2]+w2*d[k+2*stride+2]+w3*d[k+3*stride+2];
+      if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(z))return null;
+      if(out){out.x=x;out.y=y;out.z=z;return out;}
+      return {x,y,z};
     };
   }
   class Cache{
