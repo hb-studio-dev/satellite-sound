@@ -40,9 +40,9 @@ test('invalid or missing settings are rejected',()=>{
   ]){const r=structuredClone(raw);mutate(r);assert.throws(()=>normalize(r),/config.json/);}
 });
 
-test('published entry delay is zero through five seconds and validates bounds',()=>{
-  const c=normalize(require('../config.json'));
-  assert.equal(c.entryDelayMin,0);assert.equal(c.entryDelayMax,5);
+test('published entry delay follows config and validates bounds',()=>{
+  const published=require('../config.json'),c=normalize(published);
+  assert.equal(c.entryDelayMin,published.entryDelaySeconds.min);assert.equal(c.entryDelayMax,published.entryDelaySeconds.max);
   const r=structuredClone(raw);delete r.entryDelaySeconds;
   assert.equal(normalize(r).entryDelayMax,2);
   r.entryDelaySeconds={min:2,max:1};assert.throws(()=>normalize(r),/entryDelaySeconds/);

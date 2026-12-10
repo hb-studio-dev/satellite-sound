@@ -170,7 +170,7 @@ test('cached ECF coordinates avoid SGP4 while hidden and expired data falls back
 });
 
 test('entry delay is independent per satellite, canceled on exit and redrawn on re-entry',()=>{
-  const cfg=SatelliteConfig.normalize(require('../config.json'));
+  const cfg=SatelliteConfig.normalize({...require('../config.json'),entryDelaySeconds:{min:0,max:5}});
   const p=createProcessor(cfg);setup(p);
   const ids=['A','B','C'];p.candidates=new Set(ids.map(id=>({id})));
   let visible=new Set(ids);
@@ -188,4 +188,20 @@ test('entry delay is independent per satellite, canceled on exit and redrawn on 
     p.renderVoice(a,24000);assert.equal(p.events,1);
     assert.ok(a.next>24000);assert.equal(a.firstPending,false);
   }finally{Math.random=original;}
+});
+
+test('voice storage is reused across retire/re-entry and stop without retaining source state',()=>{
+  const p=new Processor({processorOptions:{config,assetCount:86}});setup(p);
+  assert.equal(p.voicePool.length,172);assert.equal(p.voiceAllocations,0);
+  p.advanceOrbit=()=>{};p.running=true;p.nextControl=Infinity;
+  p.candidates=new Set([{id:'A'}]);p.position=s=>({id:s.id,az:20,a:5,alt:1000,moving:true,orbit:'leo'});
+  p.control(0);const old=p.voices.get('A'),history=old.history,filter=old.filter,target=old.target;
+  assert.equal(filter.buffer,p.wasm.memory.buffer);
+  old.history.fill(.5);old.sources.push(0);old.g=.7;old.w=.4;
+  p.candidates.clear();p.control(0);assert.equal(p.retiring.length,1);
+  p.frames=old.retireAt;p.renderBlock(p.frames,0);assert.equal(p.retiring.length,0);
+  p.candidates.add({id:'B'});p.control(0);const fresh=p.voices.get('B');
+  assert.equal(fresh,old);assert.equal(fresh.history,history);assert.equal(fresh.filter,filter);assert.equal(fresh.target,target);
+  assert.equal(fresh.sources.length,0);assert.ok(fresh.history.every(x=>x===0));assert.equal(fresh.g,0);assert.equal(fresh.w,0);
+  assert.equal(p.voiceAllocations,0);send(p,{type:'stop'});assert.equal(p.voicePool.length,172);
 });
