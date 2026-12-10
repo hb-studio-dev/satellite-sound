@@ -14,6 +14,25 @@
     return {latencyHint:Number.isFinite(ms)&&ms>=20&&ms<=1500?ms/1000:.5,
       renderSizeHint:BLOCK_CHOICES.includes(quantum)?quantum:1664};
   }
+  function nativePlaybackStats(ctx){
+    try{
+      const stats=ctx?.playbackStats;
+      if(!stats)return null;
+      const result={};
+      for(const key of ['underrunEvents','underrunDuration','totalDuration','averageLatency','minimumLatency','maximumLatency']){
+        const value=stats[key];if(Number.isFinite(value))result[key]=value;
+      }
+      return Object.hasOwn(result,'underrunEvents')?result:null;
+    }catch{return null;}
+  }
+  function playbackDelta(current,initial){
+    if(!current||!initial)return null;
+    const delta={};
+    for(const key of ['underrunEvents','underrunDuration','totalDuration']){
+      if(Number.isFinite(current[key])&&Number.isFinite(initial[key]))delta[key]=Math.max(0,current[key]-initial[key]);
+    }
+    return delta;
+  }
   const file=async url=>{const r=await fetch(url);if(!r.ok)throw Error(url+' HTTP '+r.status);return r;};
   class SatelliteBackgroundSound extends Base {
     constructor(options){
@@ -22,7 +41,9 @@
       this.lastRecords=null;this.lastOrbitData=null;this.lastObserver=null;this.sentHeading=NaN;this.hiddenStart=null;
       this.intervals=[];this.syncTimer=null;this.lastTelemetry=null;this.snapshotId=0;
       this.pendingInterval=null;
-      this.debug=new URLSearchParams(location.search).get('debug')==='1';
+      const query=new URLSearchParams(location.search);
+      this.debug=query.get('debug')==='1';this.bypassReverb=this.debug&&query.get('reverb')==='off';
+      this.playbackBaseline=null;
       this.setupDiagnostics();
       document.addEventListener('visibilitychange',()=>this.visibility());
     }
@@ -33,13 +54,16 @@
       const title=document.createElement('summary');title.textContent='AudioWorklet diagnostics';panel.append(title);
       this.debugText=document.createElement('pre');this.debugText.style.cssText='white-space:pre-wrap;margin:6px 0;';panel.append(this.debugText);
       const button=document.createElement('button');button.textContent='Copy report';
-      button.onclick=async()=>{const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint,renderQuantumSize:this.ctx?.renderQuantumSize,session:navigator.audioSession?.type,radar:this.getRadarStats?.(),last:this.lastTelemetry,intervals:this.intervals},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
+      button.onclick=async()=>{const playback=nativePlaybackStats(this.ctx);const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint,renderQuantumSize:this.ctx?.renderQuantumSize,session:navigator.audioSession?.type,reverb:{enabled:!this.bypassReverb,durationSeconds:this.ir?.duration,channels:this.ir?.numberOfChannels},playbackStats:playback,playbackSinceStart:playbackDelta(playback,this.playbackBaseline),radar:this.getRadarStats?.(),last:this.lastTelemetry,intervals:this.intervals},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
       panel.append(button);document.body.append(panel);this.renderDiagnostics();
     }
     renderDiagnostics(){
       if(!this.debugText)return;
       const t=this.lastTelemetry,i=this.intervals.at(-1);
-      const lines=['Context: '+(this.ctx?.state||'not started'),'AudioSession: '+(navigator.audioSession?.type||'unavailable')];
+      const lines=['Context: '+(this.ctx?.state||'not started'),'AudioSession: '+(navigator.audioSession?.type||'unavailable'),'Reverb: '+(this.bypassReverb?'BYPASSED (test)':'enabled')];
+      const playback=nativePlaybackStats(this.ctx),delta=playbackDelta(playback,this.playbackBaseline);
+      if(playback)lines.push('Native underruns: '+(delta?.underrunEvents??playback.underrunEvents)+' | duration: '+((delta?.underrunDuration??playback.underrunDuration??0)*1000).toFixed(1)+' ms');
+      else lines.push('Native playback statistics: unavailable');
       if(t)lines.push('Audio: '+t.seconds.toFixed(1)+' s | Sources: '+t.events,'50ms updates: '+t.positionUpdates,'SGP4: '+t.propagations+' | Precomputed: '+(t.predictions||0)+' | Catalog: '+t.catalog,'Voices: '+t.voices+' | Sweep: '+t.passMs+' ms','DSP: '+(t.dsp==='wasm'?'WASM DSP':'JavaScript DSP'),'Voice pool: '+(t.voicePool??'-')+' | Extra voice allocations: '+(t.voiceAllocations??'-'),'Max process gap: '+t.maxGap+' ms | >500ms: '+t.gaps,
         'Render mean/max: '+(t.renderMeanMs??0).toFixed(2)+' / '+(t.renderMaxMs??0).toFixed(2)+' ms',
         'Deadline overruns: '+(t.overBudget??0)+' / '+(t.renderCount??0)+' | Delayed callbacks: '+(t.lateGaps??0)+' ('+(t.timingClock??'-')+')',
@@ -124,6 +148,13 @@
         progress('Preparing background audio… '+(r+1)+' / '+(R_STEPS+1));await pause();
       }
       return bank;
+    }
+    resetReverb(){
+      if(!this.bypassReverb){super.resetReverb();return;}
+      // Debug A/B only: preserve the wet signal's energy without running
+      // ConvolverNode. Connect once; subsequent starts must not double it.
+      if(this.reverb){this.send.disconnect(this.reverb);this.reverb.disconnect();this.reverb=null;}
+      if(!this.directReverbSend){this.send.connect(this.mix);this.directReverbSend=true;}
     }
     async setupBackground(){
       await this.ctx.audioWorklet.addModule('./background-processor.js?v=ambient-3');
@@ -219,6 +250,7 @@
         this.lastRecords=null;this.lastOrbitData=null;this.lastObserver=null;this.sentHeading=NaN;this.hiddenStart=null;this.pendingInterval=null;
         this.sync(true);this.worklet.port.postMessage({type:'visibility',visible:!document.hidden});
         const now=this.ctx.currentTime;this.output.gain.cancelScheduledValues(now);this.output.gain.setValueAtTime(1,now);
+        if(this.debug)this.playbackBaseline=nativePlaybackStats(this.ctx);
         this.worklet.port.postMessage({type:'start'});
         this.syncTimer=setInterval(()=>this.sync(),50);
         this.report('');this.renderDiagnostics();

@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 
-function mock(){
+function mock(search=''){
   const fetched=[],decoded=[],messages=[],workletOptions=[];
   let realtime=0,modules=0;
   const status={},label={},progress={removeAttribute(){}},loading={querySelector:()=>label};
@@ -32,7 +32,7 @@ function mock(){
     }
     connect(){} disconnect(){}
   }
-  const scope={window,URLSearchParams,location:{search:''},document:{addEventListener(){}},
+  const scope={window,URLSearchParams,location:{search},document:{addEventListener(){}},
     AudioWorkletNode:Worklet,Float32Array,setTimeout,clearTimeout,console,
     fetch:async url=>{
       fetched.push(url);
@@ -138,4 +138,26 @@ test('ambient latency and quantum hints are bounded and selectable for A/B tests
     const actual=vm.runInNewContext(options+'\nrenderingOptions();',{URLSearchParams,location:{search},BLOCK_CHOICES:[1664,1536,640,512,128]});
     assert.deepEqual({...actual},expected);
   }
+});
+
+test('native playback statistics preserve missing API and report session deltas in seconds',()=>{
+  const source=fs.readFileSync(__dirname+'/../background-sound.js','utf8');
+  const functions=source.slice(source.indexOf('function nativePlaybackStats'),source.indexOf('  const file='));
+  const {nativePlaybackStats,playbackDelta}=vm.runInNewContext(functions+';({nativePlaybackStats,playbackDelta})',{});
+  assert.equal(nativePlaybackStats({}),null);
+  assert.equal(nativePlaybackStats({playbackStats:{underrunEvents:NaN}}),null);
+  assert.equal(nativePlaybackStats({get playbackStats(){throw Error('unavailable');}}),null);
+  const before=nativePlaybackStats({playbackStats:{underrunEvents:2,underrunDuration:.25,totalDuration:4}});
+  const after=nativePlaybackStats({playbackStats:{underrunEvents:5,underrunDuration:.5,totalDuration:8,averageLatency:.4}});
+  assert.deepEqual({...playbackDelta(after,before)},{underrunEvents:3,underrunDuration:.25,totalDuration:4});
+  assert.equal(playbackDelta(after,null),null);
+});
+test('debug reverb bypass preserves the wet output without a duplicate connection',()=>{
+  // Exercise the actual override without constructing/loading a DOM or audio context.
+  const source=fs.readFileSync(__dirname+'/../background-sound.js','utf8');
+  const method=source.slice(source.indexOf('    resetReverb(){'),source.indexOf('    async setupBackground(){'));
+  const C=vm.runInNewContext('class Base {resetReverb(){this.normalCalls++;}}; class C extends Base {'+method+'}; C;', {});
+  const e=new C();let connects=0;e.mix={};e.send={connect(target){assert.equal(target,e.mix);connects++;}};
+  e.normalCalls=0;e.bypassReverb=false;e.resetReverb();assert.equal(e.normalCalls,1);
+  e.bypassReverb=true;e.resetReverb();e.resetReverb();assert.equal(connects,1);assert.equal(e.normalCalls,1);
 });

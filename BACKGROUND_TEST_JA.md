@@ -76,3 +76,10 @@ Node.jsでのテストはAudioWorkletの処理を模擬し、実際のカタロ�
 - 診断ログに `radar.maxSliceMs`, `radar.completedPairs`, `dspMaxMs`, `controlMaxMs`, `orbitMaxMs`, `orbitDeferrals` を追加します。
 - `?view=sky&debug=1&radar=off` は比較専用でレーダー描画と前述の予測サンプル作成を停止します。通常のAudioWorklet音声は維持されます（旧エンジンとの併用は対象外）。
 - `lateGaps` はコールバック間隔の計数です。大きな出力バッファではブラウザが複数のブロックをまとめて処理するため、実際の出力アンダーランを直接表すものではありません。
+
+### ネイティブ音声グラフの切り分け
+
+- `?view=sky&debug=1&radar=off&reverb=off` は診断専用です。HRTFと同時発音数を維持したまま、ウェット信号をミックスへ直接接続してConvolverNodeを実行しません。通常再生のリバーブは変更しません。
+- `?view=sky&debug=1&radar=off&quantum=512` で2のべき乗のレンダー量子を比較できます。実際に選ばれたブロックサイズもログで確認してください。
+- 対応ブラウザでは `AudioContext.playbackStats` の `underrunEvents`（回数）、`underrunDuration`（秒）、`totalDuration`（秒）およびレイテンシを取得します。 `playbackSinceStart` はSound Mode開始時点との差分です。未対応の場合はnullです。コールバック時間だけから実際のアンダーランを断定しません。
+- 診断ログの `reverb` はリバーブの有効状態、IRの実際の長さ、チャンネル数を記録します。
