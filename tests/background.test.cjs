@@ -227,3 +227,33 @@ test('render deadline and delayed-callback telemetry count short stalls',()=>{
   assert.ok(report.lateGaps>=1);assert.ok(report.maxGap>=90);
   assert.equal(report.gaps,0);
 });
+
+for(const B of [512,1664])test(B+'-frame callback keeps whole-catalog updates and audio timing without SGP4',()=>{
+  const p=new Processor({processorOptions:{config,blockSize:B,assetCount:86}});
+  const n=p.n,bank=new Float32Array(9*36*n*4);
+  for(let i=0;i<9*36;i++){bank.fill(1,i*n*4,i*n*4+n);bank.fill(1,i*n*4+2*n,i*n*4+3*n);}
+  send(p,{type:'assets-begin',bank});
+  const pcm=Float32Array.from({length:96000},(_,i)=>Math.sin(i*.02)*.1);
+  for(const kind of ['short','long'])for(let i=0;i<43;i++)send(p,{type:'asset',kind,asset:{url:kind+i,pcm,rate:48000}});
+  send(p,{type:'assets-end'});send(p,{type:'observer',observer:{latitude:35.6812*Math.PI/180,longitude:139.7671*Math.PI/180,height:0}});
+  const records=catalog(),{STEP,FRAMES}=SatelliteOrbits,{frame}=require('../generate_orbits.cjs');
+  const epoch=Date.parse('2026-12-07T00:00:00Z'),data=new Float32Array(FRAMES*records.length*3);
+  for(let j=0;j<FRAMES;j++)data.set(frame(records,epoch+(j-1)*STEP),j*records.length*3);
+  send(p,{type:'records-begin'});send(p,{type:'records-chunk',records});send(p,{type:'records-end'});
+  send(p,{type:'orbit-data',starts:[epoch],blocks:[{start:epoch,data}]});
+  const original=Date.now;let peak=0;
+  try{
+    Date.now=()=>epoch+p.frames/sampleRate*1000;
+    send(p,{type:'visibility',visible:false});send(p,{type:'start'});
+    const out=[[new Float32Array(B),new Float32Array(B)],[new Float32Array(B),new Float32Array(B)]];
+    const count=Math.ceil(480000/B);
+    for(let i=0;i<count;i++){
+      p.process([],out);for(const c of out.flat())for(const value of c){assert.ok(Number.isFinite(value));peak=Math.max(peak,Math.abs(value));}
+    }
+    assert.equal(p.frames,count*B);assert.equal(p.propagations,0);assert.ok(p.predictions>records.length*5);
+    assert.ok(peak>0);assert.ok(p.events>0);assert.ok(p.positionUpdates>=195);
+    send(p,{type:'snapshot',id:512});const report=p.messages.at(-1);
+    assert.equal(report.blockSize,B);assert.equal(report.fftSize,B===512?1024:2048);assert.equal(report.renderQuantumSize,B);
+    assert.equal(report.renderCount,count);
+  }finally{Date.now=original;}
+});

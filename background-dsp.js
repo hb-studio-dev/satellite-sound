@@ -49,6 +49,15 @@
     }
     return result;
   }
-  g.SatelliteDSP={FFT,BLOCK:128,AZ_STEP:10,R_STEPS:8,remapAssignments,
-    fftSize(rate){let n=128;while(n<Math.ceil(384*rate/48000)+127)n*=2;return n;}};
+  // Preserve the full 384-sample (48 kHz) impulse response and enough
+  // overlap for linear convolution, whichever render quantum is selected.
+  // Overlap-save is most efficient near the end of a power-of-two FFT's
+  // available output span. 1664 + 383 fits in FFT 2048 at 48 kHz.
+  const BLOCK_CHOICES=[1664,1536,640,512,128];
+  function selectBlock(quantum,preferred=1664,rate=48000){
+    if(!Number.isSafeInteger(quantum)||quantum<=0)return 128;
+    return BLOCK_CHOICES.find(b=>b<=preferred&&b<=rate*.05&&quantum%b===0)??128;
+  }
+  g.SatelliteDSP={FFT,BLOCK:128,BLOCK_CHOICES,AZ_STEP:10,R_STEPS:8,remapAssignments,selectBlock,
+    fftSize(rate,block=128){let n=128;while(n<Math.ceil(384*rate/48000)+block-1)n*=2;return n;}};
 })(globalThis);

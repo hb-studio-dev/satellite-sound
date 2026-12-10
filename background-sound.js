@@ -4,9 +4,16 @@
   'use strict';
   const Base=window.SatelliteSound;
   const CFG=window.SatelliteSoundConfig;
-  const {FFT,AZ_STEP,R_STEPS,fftSize}=window.SatelliteDSP;
+  const {FFT,AZ_STEP,R_STEPS,fftSize,selectBlock,BLOCK_CHOICES}=window.SatelliteDSP;
   const {makeHrtf}=window.SatelliteSoundMath;
   const pause=()=>new Promise(r=>setTimeout(r,0));
+  // Ambient playback favours stability. Debug URL overrides permit the
+  // same device to be compared without changing the production defaults.
+  function renderingOptions(){
+    const q=new URLSearchParams(location.search),raw=q.get('latencyMs'),ms=raw===null?500:Number(raw),quantum=Number(q.get('quantum'));
+    return {latencyHint:Number.isFinite(ms)&&ms>=20&&ms<=1500?ms/1000:.5,
+      renderSizeHint:BLOCK_CHOICES.includes(quantum)?quantum:1664};
+  }
   const file=async url=>{const r=await fetch(url);if(!r.ok)throw Error(url+' HTTP '+r.status);return r;};
   class SatelliteBackgroundSound extends Base {
     constructor(options){
@@ -26,7 +33,7 @@
       const title=document.createElement('summary');title.textContent='AudioWorklet diagnostics';panel.append(title);
       this.debugText=document.createElement('pre');this.debugText.style.cssText='white-space:pre-wrap;margin:6px 0;';panel.append(this.debugText);
       const button=document.createElement('button');button.textContent='Copy report';
-      button.onclick=async()=>{const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,session:navigator.audioSession?.type,last:this.lastTelemetry,intervals:this.intervals},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
+      button.onclick=async()=>{const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint,renderQuantumSize:this.ctx?.renderQuantumSize,session:navigator.audioSession?.type,last:this.lastTelemetry,intervals:this.intervals},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
       panel.append(button);document.body.append(panel);this.renderDiagnostics();
     }
     renderDiagnostics(){
@@ -38,7 +45,8 @@
         'Deadline overruns: '+(t.overBudget??0)+' / '+(t.renderCount??0)+' | Delayed callbacks: '+(t.lateGaps??0)+' ('+(t.timingClock??'-')+')',
         'Worker SGP4: '+(t.workerPropagations??0)+' | Server/local blocks: '+(t.serverBlocks??0)+' / '+(t.localBlocks??0),
         'Orbit coverage: '+(t.coverageEnd?new Date(t.coverageEnd).toLocaleTimeString():'unavailable')+' | Age: '+(t.orbitAgeMs??'-')+' ms',
-        'Latency hint: '+(this.latencyHint??'-')+' | base: '+((this.ctx?.baseLatency??0)*1000).toFixed(1)+' ms');
+         'Latency hint: '+(this.latencyHint??'-')+' | base: '+((this.ctx?.baseLatency??0)*1000).toFixed(1)+' ms',
+        'Render quantum: '+(t.renderQuantumSize??'-')+' | DSP block: '+(t.blockSize??'-')+' | FFT: '+(t.fftSize??'-'));
       if(i)lines.push('—— Last hidden interval ——','Hidden: '+((i.show-i.hide)/1000).toFixed(1)+' s',i.result||'Waiting for fresh worklet report…');
       this.debugText.textContent=lines.join('\n');
     }
@@ -57,12 +65,15 @@
         this.hrtf=hrtf;this.ir=ir;
         this.assets=['long','short'].flatMap(kind=>manifest[kind].map(url=>({kind,url})));
         await this.decodeAssets(decoder);
-        // Precompute the expected 48 kHz filter bank as well. A device that
-        // chooses another rate can rebuild only the bank after the gesture.
+        // Prebuild the likely layout without opening a realtime context.
+        // A browser that selects a different quantum rebuilds only the bank,
+        // never re-decodes audio or uses an incompatible filter bank.
+        const AC=window.AudioContext||window.webkitAudioContext;
+        this.bankBlock=AC&&'renderQuantumSize' in AC.prototype?renderingOptions().renderSizeHint:128;
         this.progress.removeAttribute('value');
         this.bank=await this.buildBank(48000,decoder,message=>{
           this.loading.querySelector('span').textContent=message;
-        });
+        },this.bankBlock);
         this.ready=true;this.button.disabled=this.busy;
       }catch(e){
         this.assets=[];this.bank=null;
@@ -90,8 +101,8 @@
       }));
       if(failure)throw failure;
     }
-    async buildBank(rate,context,progress=message=>this.report(message)){
-      const n=fftSize(rate),fft=new FFT(n),cols=360/AZ_STEP,bank=new Float32Array((R_STEPS+1)*cols*n*4);
+    async buildBank(rate,context,progress=message=>this.report(message),block=128){
+      const n=fftSize(rate,block),fft=new FFT(n),cols=360/AZ_STEP,bank=new Float32Array((R_STEPS+1)*cols*n*4);
       // Reuse the original KU100 minimum-phase HRTF generation, then sample
       // its impulse responses into a compact, interpolated frequency-domain bank.
       for(let r=0;r<=R_STEPS;r++){
@@ -114,10 +125,13 @@
       return bank;
     }
     async setupBackground(){
-      await this.ctx.audioWorklet.addModule('./background-processor.js?v=orbit-worker-1');
+      await this.ctx.audioWorklet.addModule('./background-processor.js?v=ambient-2');
       const rate=this.ctx.sampleRate;
-      const bank=rate===48000&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx);
-      const node=new AudioWorkletNode(this.ctx,'satellite-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2],processorOptions:{config:CFG,assetCount:this.assets.length,dsp:new URLSearchParams(location.search).get('dsp')==='js'?'js':'auto'}});
+      // Do not render several quanta's work at once on a browser which ignores
+      // renderSizeHint: the fixed 128-frame path is the safe fallback.
+      const block=selectBlock(this.ctx.renderQuantumSize,this.renderSizeHint??renderingOptions().renderSizeHint,rate);
+      const bank=rate===48000&&this.bankBlock===block&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx,undefined,block);
+      const node=new AudioWorkletNode(this.ctx,'satellite-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2],processorOptions:{config:CFG,assetCount:this.assets.length,blockSize:block,dsp:new URLSearchParams(location.search).get('dsp')==='js'?'js':'auto'}});
       this.worklet=node;
       node.onprocessorerror=()=>{this.report('Background audio processor failed. Reload to retry.');this.active=false;this.finishRemap();clearInterval(this.syncTimer);this.button.setAttribute('aria-pressed','false');this.renderDiagnostics();};
       let resolveReady,rejectReady;const ready=new Promise((r,j)=>{resolveReady=r;rejectReady=j;});
@@ -171,11 +185,22 @@
         if(!this.ctx){
           const AC=window.AudioContext||window.webkitAudioContext;
           if(!AC)throw Error('Web Audio unavailable');
-          // SATELLITONE is a soundscape, not a live instrument. Android's
-          // playback hint permits the browser to choose a deeper output buffer.
-          // The hint is advisory; do not change rate, HRTF or voice precision.
-          this.latencyHint=/Android/i.test(navigator.userAgent)?'playback':'interactive';
-          this.ctx=new AC({sampleRate:48000,latencyHint:this.latencyHint});
+          // Audible latency is acceptable for a slowly evolving soundscape.
+          // Request both a larger hardware/output buffer and a larger render
+          // quantum. Older browsers can ignore the hint or reject the option.
+          const requested=renderingOptions();
+          this.latencyHint=requested.latencyHint;this.renderSizeHint=requested.renderSizeHint;
+          try{this.ctx=new AC({sampleRate:48000,...requested});}
+          catch{
+            // Some implementations accept only power-of-two quanta.
+            this.renderSizeHint=Math.min(512,requested.renderSizeHint);
+            try{this.ctx=new AC({sampleRate:48000,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint});}
+            catch{
+              this.renderSizeHint=128;
+              try{this.ctx=new AC({sampleRate:48000,latencyHint:this.latencyHint});}
+              catch{this.latencyHint='playback';this.ctx=new AC({sampleRate:48000,latencyHint:'playback'});}
+            }
+          }
           this.ctx.onstatechange=()=>this.renderDiagnostics();
         }
         const resumed=this.ctx.resume();await resumed;

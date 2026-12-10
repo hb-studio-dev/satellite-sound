@@ -4,8 +4,8 @@ require('../sound-config.js');require('../background-orbits.js');require('../bac
 const {FFT,fftSize}=SatelliteDSP,config=SatelliteConfig.normalize(require('./fixtures/reference-config.json'));
 function exact(a,b){assert.equal(Buffer.compare(Buffer.from(a.buffer,a.byteOffset,a.byteLength),Buffer.from(b.buffer,b.byteOffset,b.byteLength)),0);}
 test('WASM FFT matches reference Float32 bits at all supported common rates',()=>{
-  for(const rate of [22050,32000,44100,48000,88200,96000,192000]){
-    const n=fftSize(rate),f=new FFT(n),w=new SatelliteWasmFFT(n,f);
+  for(const rate of [22050,32000,44100,48000,88200,96000,192000])for(const blockSize of [128,512,640,1536,1664]){
+    const n=fftSize(rate,blockSize),f=new FFT(n),w=new SatelliteWasmFFT(n,f,0,blockSize);
     const h=Float32Array.from({length:n},(_,i)=>Math.sin(i*.712)*Math.cos(i*.23)+Math.sin(i*3401)*.04),r=h.slice(),im=new Float32Array(n);
     f.run(r,im);w.forward(h);exact(w.re,r);exact(w.im,im);
     // Complex-valued inverse input, not just a real-signal FFT round trip.
@@ -14,11 +14,11 @@ test('WASM FFT matches reference Float32 bits at all supported common rates',()=
   }
 });
 const source=fs.readFileSync(__dirname+'/../background-processor.js','utf8').replace(/^import .*;$/gm,'');
-function processor(dsp='auto',enable=true,sourceCode=source,assetCount=0){
+function processor(dsp='auto',enable=true,sourceCode=source,assetCount=0,blockSize=128){
   let P;const scope={sampleRate:48000,SatelliteConfig,SatelliteDSP,SatelliteOrbits,SatelliteTelescope,SatelliteWasmFFT:enable?SatelliteWasmFFT:undefined,
     registerProcessor:(name,p)=>P=p,AudioWorkletProcessor:class{constructor(){this.port={postMessage(){}};}},Float32Array,Math};
   vm.createContext(scope);vm.runInContext(sourceCode,scope);
-  const V=vm.runInContext('Voice',scope);return {p:new P({processorOptions:{config,dsp,assetCount}}),V};
+  const V=vm.runInContext('Voice',scope);return {p:new P({processorOptions:{config,dsp,assetCount,blockSize}}),V};
 }
 global.window={SatelliteSoundConfig:config};require('../sound.js');
 const hrtf=JSON.parse(fs.readFileSync(__dirname+'/../audio/ku100.json','utf8'));
@@ -30,7 +30,7 @@ function filterAt(n,az,r){
 }
 // Reference from the previous render path: full smoothing and three FFTs.
 function referenceConvolve(p,v,history,gain,wets){
-  const n=p.n,B=128,r=history.slice(),m=new Float32Array(n),f=p.fft;f.run(r,m);
+  const n=p.n,B=p.blockSize,r=history.slice(),m=new Float32Array(n),f=p.fft;f.run(r,m);
   const k=1-Math.exp(-B/(48000*.12));
   for(let i=0;i<v.filter.length;i++)v.filter[i]+=(v.target[i]-v.filter[i])*k;
   const output=[];
@@ -81,5 +81,68 @@ test('resident WASM filters, envelopes and mixed output exactly match the JS fal
     for(const k of ['dryL','dryR','wetL','wetR','gain','wets'])exact(a.p[k],b.p[k]);
     exact(va.history,vb.history);exact(va.filter,vb.filter);
     assert.equal(va.g,vb.g);assert.equal(va.w,vb.w);assert.equal(va.meter,vb.meter);
+  }
+});
+
+for(const B of [512,1664])test(B+'-frame overlap-save preserves full HRTF and WASM/JS bit precision',()=>{
+  const n=fftSize(48000,B);
+  assert.equal(n,B===512?1024:2048);assert.equal(SatelliteDSP.selectBlock(128),128);
+  assert.equal(SatelliteDSP.selectBlock(512),512);assert.equal(SatelliteDSP.selectBlock(1024),512);
+  assert.equal(SatelliteDSP.selectBlock(480),128);assert.equal(SatelliteDSP.selectBlock(undefined),128);
+  assert.equal(SatelliteDSP.selectBlock(512,128),128);
+  assert.equal(SatelliteDSP.selectBlock(1664),1664);assert.equal(fftSize(48000,1664),2048);
+  assert.equal(SatelliteDSP.selectBlock(1536),1536);assert.equal(SatelliteDSP.selectBlock(640),640);
+  assert.equal(SatelliteDSP.selectBlock(1664,1664,22050),128);
+  const a=processor('auto',true,source,2,B),b=processor('js',true,source,0,B);
+  const first=filterAt(n,30,.7),next=filterAt(n,147,.25);
+  const va=voice(a.p,a.V,first,a.p.wasm.voiceStorage()),vb=voice(b.p,b.V,first);
+  assert.equal(a.p.wasm.block,B);assert.equal(a.p.wasm.n,n);
+  for(const v of [va,vb]){v.asset.rate=44100;v.sources=[0,777,1900];}
+  for(let block=0;block<Math.ceil(180000/B);block++){
+    if(block===20||block===90)for(const v of [va,vb]){
+      v.goal=block===20?.24:.91;v.wet=block===20?.8:.12;
+      v.target.set(block===20?next:first);v.filterMoving=true;
+    }
+    for(const {p} of [a,b])for(const k of ['dryL','dryR','wetL','wetR'])p[k].fill(0);
+    a.p.renderVoice(va,block*B);b.p.renderVoice(vb,block*B);
+    for(const k of ['dryL','dryR','wetL','wetR','gain','wets'])exact(a.p[k],b.p[k]);
+    exact(va.history,vb.history);exact(va.filter,vb.filter);
+  }
+});
+for(const B of [512,1664])test(B+'-frame FFT produces the same static stereo linear convolution across block boundaries',()=>{
+  const a=processor('auto',true,source,2,128),b=processor('auto',true,source,2,B);
+  const va=voice(a.p,a.V,filterAt(a.p.n,73,.87),a.p.wasm.voiceStorage());
+  const vb=voice(b.p,b.V,filterAt(b.p.n,73,.87),b.p.wasm.voiceStorage());
+  va.filterMoving=vb.filterMoving=false;
+  let max=0;
+  for(let k=0;k<80;k++){
+    for(const field of ['dryL','dryR','wetL','wetR'])b.p[field].fill(0);
+    b.p.renderVoice(vb,k*B);
+    for(let j=0;j<B/128;j++){
+      for(const field of ['dryL','dryR','wetL','wetR'])a.p[field].fill(0);
+      a.p.renderVoice(va,k*B+j*128);
+      for(const field of ['dryL','dryR','wetL','wetR'])for(let i=0;i<128;i++)
+        max=Math.max(max,Math.abs(a.p[field][i]-b.p[field][j*128+i]));
+    }
+  }
+  assert.ok(max<1e-6,'static FIR error '+max);
+  console.log('128/'+B+' static convolution maximum absolute difference:',max);
+});
+
+test('silent-source shortcut preserves FIR tails and per-sample envelopes',()=>{
+  const B=1664;
+  for(const mode of ['auto','js']){
+    const a=processor(mode,true,source,2,B),b=processor(mode,true,source,2,B);
+    const f=filterAt(a.p.n,61,.56);
+    const va=voice(a.p,a.V,f,a.p.wasm?.voiceStorage()),vb=voice(b.p,b.V,f,b.p.wasm?.voiceStorage());
+    for(const [p,v] of [[a.p,va],[b.p,vb]]){p.renderVoice(v,0);v.sources=[];v.goal=.19;v.wet=.72;}
+    for(let k=1;k<=4;k++){
+      // Force the original synthesis loop to run using an expired source.
+      vb.sources=[-500000];
+      for(const {p} of [a,b])for(const field of ['dryL','dryR','wetL','wetR'])p[field].fill(0);
+      a.p.renderVoice(va,k*B);b.p.renderVoice(vb,k*B);
+      for(const field of ['dryL','dryR','wetL','wetR','gain','wets'])exact(a.p[field],b.p[field]);
+      exact(va.history,vb.history);assert.equal(va.g,vb.g);assert.equal(va.w,vb.w);assert.equal(va.meter,vb.meter);
+    }
   }
 });

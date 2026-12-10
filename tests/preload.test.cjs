@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 
 function mock(){
-  const fetched=[],decoded=[],messages=[];
+  const fetched=[],decoded=[],messages=[],workletOptions=[];
   let realtime=0,modules=0;
   const status={},label={},progress={removeAttribute(){}},loading={querySelector:()=>label};
   const button={};
@@ -19,11 +19,12 @@ function mock(){
     report(message){this.status.textContent=message;}
   }
   const window={SatelliteSound:Base,SatelliteSoundConfig:{irPath:'ir.flac'},
-    SatelliteDSP:{FFT:class{run(){}},AZ_STEP:360,R_STEPS:1,fftSize:()=>4},
+    SatelliteDSP:{FFT:class{run(){}},AZ_STEP:360,R_STEPS:1,fftSize:()=>4,BLOCK_CHOICES:[1664,1536,640,512,128],selectBlock:(quantum,requested)=>[1664,1536,640,512].find(b=>b<=requested&&quantum%b===0)||128},
     SatelliteOrbits:{key:b=>b.key??'server:'+b.start},SatelliteSoundMath:{makeHrtf:()=>({getChannelData:()=>new Float32Array([1])})},
     OfflineAudioContext:Offline,AudioContext:class{constructor(){realtime++;}}};
   class Worklet{
-    constructor(){
+    constructor(ctx,name,options){
+      workletOptions.push(options.processorOptions);
       this.port={postMessage:(message,buffers=[])=>{
         messages.push(structuredClone(message,{transfer:buffers}));
         if(message.type==='assets-end')queueMicrotask(()=>this.port.onmessage({data:{type:'ready'}}));
@@ -40,8 +41,8 @@ function mock(){
     }};
   vm.runInNewContext(fs.readFileSync(__dirname+'/../background-sound.js','utf8'),scope);
   const sound=new window.SatelliteBackgroundSound({button,loading,progress,status});
-  const attachContext=()=>{sound.ctx={sampleRate:48000,audioWorklet:{async addModule(){modules++;}}};};
-  return {sound,button,loading,fetched,decoded,messages,attachContext,counts:()=>({realtime,modules})};
+  const attachContext=(renderQuantumSize)=>{sound.ctx={sampleRate:48000,renderQuantumSize,audioWorklet:{async addModule(){modules++;}}};};
+  return {sound,button,loading,fetched,decoded,messages,workletOptions,attachContext,counts:()=>({realtime,modules})};
 }
 
 test('all audio samples and HRTF bank are prepared before a playback gesture',async()=>{
@@ -111,4 +112,30 @@ test('hidden worker publications transfer only fresh shared prediction buffers',
   blocks=[first,second];sound.sync(true);
   const update=messages.filter(m=>m.type==='orbit-data').at(-1);
   assert.deepEqual(update.keys,['local:1','local:2']);assert.equal(update.blocks.length,1);assert.equal(update.blocks[0].key,'local:2');
+});
+
+test('confirmed larger render quantum uses a matching HRTF bank; older browsers keep 128',async()=>{
+  for(const [quantum,expected] of [[undefined,128],[128,128],[512,512],[1664,1664],[2048,512]]){
+    const {sound,attachContext,workletOptions}=mock();
+    await sound.preloadPromise;attachContext(quantum);
+    let rebuilt=0;const original=sound.buildBank.bind(sound);
+    sound.buildBank=(...args)=>{rebuilt++;assert.equal(args[3],expected);return original(...args);};
+    await sound.ensureBackground();
+    assert.equal(workletOptions[0].blockSize,expected);
+    assert.equal(rebuilt,expected!==128?1:0);
+  }
+});
+
+test('ambient latency and quantum hints are bounded and selectable for A/B tests',()=>{
+  const source=fs.readFileSync(__dirname+'/../background-sound.js','utf8');
+  const options=source.slice(source.indexOf('function renderingOptions()'),source.indexOf('  const file='));
+  for(const [search,expected] of [
+    ['',{latencyHint:.5,renderSizeHint:1664}],
+    ['?latencyMs=100&quantum=128',{latencyHint:.1,renderSizeHint:128}],
+    ['?latencyMs=0&quantum=999',{latencyHint:.5,renderSizeHint:1664}],
+    ['?latencyMs=1000&quantum=640',{latencyHint:1,renderSizeHint:640}]
+  ]){
+    const actual=vm.runInNewContext(options+'\nrenderingOptions();',{URLSearchParams,location:{search},BLOCK_CHOICES:[1664,1536,640,512,128]});
+    assert.deepEqual({...actual},expected);
+  }
 });

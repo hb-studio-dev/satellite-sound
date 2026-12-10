@@ -3,8 +3,8 @@
 (function(g){
   'use strict';
   class WasmFFT {
-    constructor(n,reference,voiceSlots=0){
-      this.n=n;this.block=g.SatelliteDSP.BLOCK;
+    constructor(n,reference,voiceSlots=0,block=g.SatelliteDSP.BLOCK){
+      this.n=n;this.block=block;
       // FFT tables, two filter arrays and shared stereo mix/gain arrays.
       const sharedBytes=(n*15+this.block*6)*4+(this.block+2)*8;
       const memory=new WebAssembly.Memory({initial:Math.ceil((sharedBytes+voiceSlots*n*8*4)/65536)});
