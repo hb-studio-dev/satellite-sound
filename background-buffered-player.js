@@ -1,0 +1,65 @@
+/* The real-time path has no orbit, HRTF or convolution calculation. */
+class SatelliteBufferedPlayer extends AudioWorkletProcessor{
+  constructor(options){
+    super();
+    const p=options.processorOptions;
+    this.chunk=p.chunk;this.capacity=p.capacity;this.prefill=p.prefill;
+    this.queue=new Array(this.capacity);this.head=0;this.tail=0;this.count=0;this.queued=0;this.offset=0;
+    this.active=false;this.playing=false;this.started=false;this.generation=0;
+    this.underruns=0;this.underrunFrames=0;this.playedFrames=0;this.maxQueued=0;this.lowWater=Infinity;
+    this.reportFrames=0;this.lastL=0;this.lastR=0;this.fade=0;this.fadeFrames=Math.max(1,Math.round(sampleRate*.01));
+    this.port.onmessage=({data:m})=>{
+      if(m.type==='attach'){this.channel=m.channel;this.channel.onmessage=({data:x})=>this.receive(x);}
+      else if(m.type==='snapshot')this.report(m.id);
+    };
+  }
+  recycle(packet){this.channel.postMessage({type:'recycle',buffer:packet.data.buffer},[packet.data.buffer]);}
+  clear(){
+    while(this.count){const p=this.queue[this.head];this.queue[this.head]=undefined;this.head=(this.head+1)%this.capacity;this.count--;this.recycle(p);}
+    this.tail=this.head;this.queued=0;this.offset=0;this.playing=false;this.started=false;this.fade=0;this.lastL=0;this.lastR=0;
+  }
+  receive(m){
+    if(m.type==='begin'){
+      this.clear();this.active=true;this.generation=m.generation;this.underruns=0;this.underrunFrames=0;this.playedFrames=0;this.maxQueued=0;this.lowWater=Infinity;this.reportFrames=0;
+    }else if(m.type==='stop'&&m.generation===this.generation){this.active=false;this.clear();}
+    else if(m.type==='pcm'){
+      const packet={data:new Float32Array(m.buffer),meters:m.meters,remapDone:m.remapDone};
+      if(!this.active||m.generation!==this.generation||this.count>=this.capacity||packet.data.length!==this.chunk*2){this.recycle(packet);return;}
+      this.queue[this.tail]=packet;this.tail=(this.tail+1)%this.capacity;this.count++;this.queued+=this.chunk;this.maxQueued=Math.max(this.maxQueued,this.queued);
+    }
+  }
+  report(id){
+    this.port.postMessage({type:'buffer-status',id,wall:Date.now(),renderQuantumSize:this.quantumSize,bufferedSeconds:this.queued/sampleRate,peakBufferedSeconds:this.maxQueued/sampleRate,
+      minimumBufferedSeconds:Number.isFinite(this.lowWater)?this.lowWater/sampleRate:null,playing:this.playing,started:this.started,
+      underruns:this.underruns,underrunSeconds:this.underrunFrames/sampleRate,playedSeconds:this.playedFrames/sampleRate});
+  }
+  process(inputs,outputs){
+    const out=outputs[0];if(!out?.[0])return true;
+    const left=out[0],right=out[1];this.quantumSize=left.length;
+    if(this.active&&!this.playing&&this.queued>=this.prefill){this.playing=true;this.started=true;this.fade=this.fadeFrames;this.report();}
+    for(let i=0;i<left.length;i++){
+      if(this.active&&this.playing&&this.count){
+        const packet=this.queue[this.head],k=this.offset;
+        if(k===0){
+          if(packet.meters)this.port.postMessage({type:'meters',meters:packet.meters});
+          if(packet.remapDone)this.port.postMessage({type:'remap-done'});
+        }
+        let gain=1;if(this.fade>0){gain=1-this.fade/this.fadeFrames;this.fade--;}
+        this.lastL=left[i]=packet.data[k]*gain;if(right)this.lastR=right[i]=packet.data[this.chunk+k]*gain;
+        this.offset++;this.queued--;this.playedFrames++;
+        if(this.offset===this.chunk){this.queue[this.head]=undefined;this.head=(this.head+1)%this.capacity;this.count--;this.offset=0;this.recycle(packet);}
+      }else{
+        if(this.active&&this.playing){this.playing=false;this.underruns++;this.fade=this.fadeFrames;this.report();}
+        if(this.active&&this.started)this.underrunFrames++;
+        if(this.fade>0){
+          const gain=(this.fade-1)/this.fade;this.lastL*=gain;this.lastR*=gain;this.fade--;
+          left[i]=this.lastL;if(right)right[i]=this.lastR;
+        }else{left[i]=0;if(right)right[i]=0;}
+      }
+    }
+    if(this.started)this.lowWater=Math.min(this.lowWater,this.queued);
+    this.reportFrames+=left.length;if(this.active&&this.reportFrames>=sampleRate){this.reportFrames%=sampleRate;this.report();}
+    return true;
+  }
+}
+registerProcessor('satellite-buffered-player',SatelliteBufferedPlayer);

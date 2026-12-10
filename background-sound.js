@@ -43,6 +43,9 @@
       this.pendingInterval=null;
       const query=new URLSearchParams(location.search);
       this.debug=query.get('debug')==='1';this.bypassReverb=this.debug&&query.get('reverb')==='off';
+      this.buffered=query.get('buffered')==='1';const seconds=Number(query.get('bufferSeconds'));
+      this.bufferSeconds=Number.isFinite(seconds)&&seconds>=2&&seconds<=15?seconds:5;
+      this.bufferStatus=null;this.producerStatus=null;
       this.playbackBaseline=null;
       this.setupDiagnostics();
       document.addEventListener('visibilitychange',()=>this.visibility());
@@ -54,7 +57,7 @@
       const title=document.createElement('summary');title.textContent='AudioWorklet diagnostics';panel.append(title);
       this.debugText=document.createElement('pre');this.debugText.style.cssText='white-space:pre-wrap;margin:6px 0;';panel.append(this.debugText);
       const button=document.createElement('button');button.textContent='Copy report';
-      button.onclick=async()=>{const playback=nativePlaybackStats(this.ctx);const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint,renderQuantumSize:this.ctx?.renderQuantumSize,session:navigator.audioSession?.type,reverb:{enabled:!this.bypassReverb,durationSeconds:this.ir?.duration,channels:this.ir?.numberOfChannels},playbackStats:playback,playbackSinceStart:playbackDelta(playback,this.playbackBaseline),radar:this.getRadarStats?.(),last:this.lastTelemetry,intervals:this.intervals},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
+      button.onclick=async()=>{const playback=nativePlaybackStats(this.ctx);const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint,renderQuantumSize:this.ctx?.renderQuantumSize,session:navigator.audioSession?.type,reverb:{enabled:!this.bypassReverb,durationSeconds:this.ir?.duration,channels:this.ir?.numberOfChannels,processing:this.buffered?'worker':'native'},engine:this.buffered?'buffered':'realtime',buffer:this.bufferStatus,producer:this.producerStatus,playbackStats:playback,playbackSinceStart:playbackDelta(playback,this.playbackBaseline),radar:this.getRadarStats?.(),last:this.lastTelemetry,intervals:this.intervals},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
       panel.append(button);document.body.append(panel);this.renderDiagnostics();
     }
     renderDiagnostics(){
@@ -64,6 +67,11 @@
       const playback=nativePlaybackStats(this.ctx),delta=playbackDelta(playback,this.playbackBaseline);
       if(playback)lines.push('Native underruns: '+(delta?.underrunEvents??playback.underrunEvents)+' | duration: '+((delta?.underrunDuration??playback.underrunDuration??0)*1000).toFixed(1)+' ms');
       else lines.push('Native playback statistics: unavailable');
+      if(this.buffered){
+        const b=this.bufferStatus,p=this.producerStatus;
+        lines.push('Engine: buffered PCM ('+this.bufferSeconds+' s target)',b?'Queue: '+b.bufferedSeconds.toFixed(2)+' s | underruns: '+b.underruns+' | played: '+b.playedSeconds.toFixed(1)+' s':'Prebuffering…');
+        if(p)lines.push('Producer: '+p.producedSeconds.toFixed(1)+' s generated | peak chunk: '+p.maxChunkMs.toFixed(1)+' ms');
+      }
       if(t)lines.push('Audio: '+t.seconds.toFixed(1)+' s | Sources: '+t.events,'50ms updates: '+t.positionUpdates,'SGP4: '+t.propagations+' | Precomputed: '+(t.predictions||0)+' | Catalog: '+t.catalog,'Voices: '+t.voices+' | Sweep: '+t.passMs+' ms','DSP: '+(t.dsp==='wasm'?'WASM DSP':'JavaScript DSP'),'Voice pool: '+(t.voicePool??'-')+' | Extra voice allocations: '+(t.voiceAllocations??'-'),'Max process gap: '+t.maxGap+' ms | >500ms: '+t.gaps,
         'Render mean/max: '+(t.renderMeanMs??0).toFixed(2)+' / '+(t.renderMaxMs??0).toFixed(2)+' ms',
         'Deadline overruns: '+(t.overBudget??0)+' / '+(t.renderCount??0)+' | Delayed callbacks: '+(t.lateGaps??0)+' ('+(t.timingClock??'-')+')',
@@ -71,7 +79,7 @@
         'Worker SGP4: '+(t.workerPropagations??0)+' | Server/local blocks: '+(t.serverBlocks??0)+' / '+(t.localBlocks??0),
         'Orbit coverage: '+(t.coverageEnd?new Date(t.coverageEnd).toLocaleTimeString():'unavailable')+' | Age: '+(t.orbitAgeMs??'-')+' ms',
          'Latency hint: '+(this.latencyHint??'-')+' | base: '+((this.ctx?.baseLatency??0)*1000).toFixed(1)+' ms',
-        'Render quantum: '+(t.renderQuantumSize??'-')+' | DSP block: '+(t.blockSize??'-')+' | FFT: '+(t.fftSize??'-'));
+        'Render quantum: '+(this.buffered?(this.bufferStatus?.renderQuantumSize??this.ctx?.renderQuantumSize??'-'):(t.renderQuantumSize??'-'))+' | DSP block: '+(t.blockSize??'-')+' | FFT: '+(t.fftSize??'-'));
       if(i)lines.push('—— Last hidden interval ——','Hidden: '+((i.show-i.hide)/1000).toFixed(1)+' s',i.result||'Waiting for fresh worklet report…');
       this.debugText.textContent=lines.join('\n');
     }
@@ -94,7 +102,7 @@
         // A browser that selects a different quantum rebuilds only the bank,
         // never re-decodes audio or uses an incompatible filter bank.
         const AC=window.AudioContext||window.webkitAudioContext;
-        this.bankBlock=AC&&'renderQuantumSize' in AC.prototype?renderingOptions().renderSizeHint:128;
+        this.bankBlock=this.buffered?(renderingOptions().renderSizeHint):AC&&'renderQuantumSize' in AC.prototype?renderingOptions().renderSizeHint:128;
         this.progress.removeAttribute('value');
         this.bank=await this.buildBank(48000,decoder,message=>{
           this.loading.querySelector('span').textContent=message;
@@ -150,50 +158,84 @@
       return bank;
     }
     resetReverb(){
+      if(this.buffered)return; // Completed stereo PCM already includes the reverb.
       if(!this.bypassReverb){super.resetReverb();return;}
       // Debug A/B only: preserve the wet signal's energy without running
       // ConvolverNode. Connect once; subsequent starts must not double it.
       if(this.reverb){this.send.disconnect(this.reverb);this.reverb.disconnect();this.reverb=null;}
       if(!this.directReverbSend){this.send.connect(this.mix);this.directReverbSend=true;}
     }
+    sendControl(message,transfers=[]){(this.producer||this.worklet.port).postMessage(message,transfers);}
     async setupBackground(){
-      await this.ctx.audioWorklet.addModule('./background-processor.js?v=ambient-3');
-      const rate=this.ctx.sampleRate;
-      // Do not render several quanta's work at once on a browser which ignores
-      // renderSizeHint: the fixed 128-frame path is the safe fallback.
-      const block=selectBlock(this.ctx.renderQuantumSize,this.renderSizeHint??renderingOptions().renderSizeHint,rate);
+      const buffered=this.buffered,rate=this.ctx.sampleRate;
+      await this.ctx.audioWorklet.addModule(buffered?'./background-buffered-player.js?v=1':'./background-processor.js?v=buffered-1');
+      const preferred=renderingOptions().renderSizeHint;
+      const block=buffered?selectBlock(preferred,preferred,rate):selectBlock(this.ctx.renderQuantumSize,this.renderSizeHint??preferred,rate);
       const bank=rate===48000&&this.bankBlock===block&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx,undefined,block);
-      const node=new AudioWorkletNode(this.ctx,'satellite-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2],processorOptions:{config:CFG,assetCount:this.assets.length,blockSize:block,dsp:new URLSearchParams(location.search).get('dsp')==='js'?'js':'auto'}});
+      const processorOptions={config:CFG,assetCount:this.assets.length,blockSize:block,dsp:new URLSearchParams(location.search).get('dsp')==='js'?'js':'auto'};
+      const chunk=8192,capacity=Math.ceil(this.bufferSeconds*rate/chunk),prefill=Math.ceil(this.bufferSeconds*.8*rate/chunk)*chunk;
+      const node=new AudioWorkletNode(this.ctx,buffered?'satellite-buffered-player':'satellite-background',{
+        numberOfInputs:0,numberOfOutputs:buffered?1:2,outputChannelCount:buffered?[2]:[2,2],
+        processorOptions:buffered?{chunk,capacity,prefill}:processorOptions});
       this.worklet=node;
-      node.onprocessorerror=()=>{this.report('Background audio processor failed. Reload to retry.');this.active=false;this.finishRemap();clearInterval(this.syncTimer);this.button.setAttribute('aria-pressed','false');this.renderDiagnostics();};
-      let resolveReady,rejectReady;const ready=new Promise((r,j)=>{resolveReady=r;rejectReady=j;});
-      ready.catch(()=>{});
-      const timeout=setTimeout(()=>rejectReady(Error('AudioWorklet initialization timed out')),180000);
-      node.port.onmessage=({data:m})=>{
+      let resolveReady,rejectReady;const ready=new Promise((r,j)=>{resolveReady=r;rejectReady=j;});ready.catch(()=>{});
+      const timeout=setTimeout(()=>rejectReady(Error('Audio initialization timed out')),180000);
+      const fail=message=>{clearTimeout(timeout);rejectReady(Error(message));this.report(message);this.active=false;this.finishRemap();clearInterval(this.syncTimer);this.producer?.terminate();if(this.output){const now=this.ctx.currentTime;this.output.gain.cancelScheduledValues(now);this.output.gain.setTargetAtTime(0,now,.025);}this.button.setAttribute('aria-pressed','false');this.renderDiagnostics();};
+      node.onprocessorerror=()=>fail('Background audio processor failed. Reload to retry.');
+      const receive=({data:m})=>{
         if(m.type==='ready'){clearTimeout(timeout);resolveReady();}
-        else if(m.type==='error'){clearTimeout(timeout);rejectReady(Error(m.message));this.report(m.message);}
+        else if(m.type==='error')fail(m.message);
         else if(m.type==='remap-done')this.finishRemap();
         else if(m.type==='telemetry')this.telemetry(m);
         else if(m.type==='meters'){this.activeMeterIds=new Set(m.meters.map(x=>x[0]));for(const [id,value] of m.meters)this.meters.set(id,value);}
+        else if(m.type==='buffer-status'){
+          this.bufferStatus=m;const i=this.pendingInterval;
+          if(i&&this.buffered&&m.id===i.id){
+            i.afterBuffer=m;
+            if(i.beforeBuffer){
+              const wall=(m.wall-i.beforeBuffer.wall)/1000,played=m.playedSeconds-i.beforeBuffer.playedSeconds;
+              i.result='PCM consumed: '+played.toFixed(1)+' / '+wall.toFixed(1)+' s | Queue underruns: '+(m.underruns-i.beforeBuffer.underruns);
+              if(i.hide-i.beforeBuffer.wall>2500||m.wall-i.show>2500)i.result+=' (boundary sample stale)';
+            }else i.result='No pre-lock buffer sample.';
+            this.pendingInterval=null;
+          }
+          this.renderDiagnostics();
+        }
+        else if(m.type==='producer-status'){this.producerStatus=m;this.renderDiagnostics();}
       };
-      node.connect(this.mix,0,0);node.connect(this.send,1,0);
+      node.port.onmessage=receive;
+      node.connect(this.mix,0,0);if(!buffered)node.connect(this.send,1,0);
       try{
+        if(buffered){
+          // No SharedArrayBuffer or cross-origin isolation is necessary.
+          const channel=new MessageChannel();
+          const worker=new Worker('./background-buffered-worker.js?v=1',{type:'module'});
+          this.producer=worker;worker.onmessage=receive;worker.onerror=e=>fail(e.message||'Buffered audio worker failed. Reload to retry.');
+          let ir=null;
+          if(!this.bypassReverb){
+            let impulse=this.ir;
+            if(impulse.sampleRate!==rate){
+              const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+              const context=new Offline(impulse.numberOfChannels,Math.ceil(impulse.duration*rate),rate);
+              const source=context.createBufferSource();source.buffer=impulse;source.connect(context.destination);source.start();
+              impulse=await context.startRendering();
+            }
+            ir=Array.from({length:impulse.numberOfChannels},(_,i)=>impulse.getChannelData(i).slice());
+          }
+          node.port.postMessage({type:'attach',channel:channel.port1},[channel.port1]);
+          worker.postMessage({type:'init',rate,chunk,capacity,processorOptions,channel:channel.port2,ir},[channel.port2,...(ir||[]).map(a=>a.buffer)]);
+        }
         // Normally every asset is already decoded. A retry after a failed
-        // worklet transfer may need to restore the detached buffers.
+        // transfer may need to restore the detached buffers.
         if(this.assets.some(asset=>!asset.pcm?.byteLength)){
           this.loading.hidden=false;
           const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;
           await this.decodeAssets(new Offline(2,1,48000));
         }
-        node.port.postMessage({type:'assets-begin',bank},[bank.buffer]);
-        this.bank=null;
-        for(const {kind,url,rate,pcm} of this.assets){
-          node.port.postMessage({type:'asset',kind,asset:{url,rate,pcm}},[pcm.buffer]);
-        }
-        node.port.postMessage({type:'assets-end'});
-        await ready;
-        // The worklet now owns the PCM. Drop detached references.
-        this.assets=[];
+        this.sendControl({type:'assets-begin',bank},[bank.buffer]);this.bank=null;
+        for(const {kind,url,rate,pcm} of this.assets)this.sendControl({type:'asset',kind,asset:{url,rate,pcm}},[pcm.buffer]);
+        this.sendControl({type:'assets-end'});
+        await ready;this.assets=[];
       }finally{clearTimeout(timeout);this.loading.hidden=true;}
     }
     ensureBackground(){
@@ -202,7 +244,7 @@
       if(this.setupPromise)return this.setupPromise;
       if(this.worklet)return Promise.resolve();
       this.setupPromise=this.setupBackground().catch(e=>{
-        this.worklet?.disconnect();this.worklet=null;this.loading.hidden=true;
+        this.worklet?.disconnect();this.worklet=null;this.producer?.terminate();this.producer=null;this.loading.hidden=true;
         throw Error(e.message+' (retry or reload)');
       }).finally(()=>{this.setupPromise=null;});
       return this.setupPromise;
@@ -221,6 +263,7 @@
           // Request both a larger hardware/output buffer and a larger render
           // quantum. Older browsers can ignore the hint or reject the option.
           const requested=renderingOptions();
+          if(this.buffered&&!new URLSearchParams(location.search).has('quantum'))requested.renderSizeHint=512;
           this.latencyHint=requested.latencyHint;this.renderSizeHint=requested.renderSizeHint;
           try{this.ctx=new AC({sampleRate:48000,...requested});}
           catch{
@@ -248,10 +291,11 @@
         if(this.hasPlayed)this.resetReverb();
         this.hasPlayed=true;this.active=true;this.button.setAttribute('aria-pressed','true');
         this.lastRecords=null;this.lastOrbitData=null;this.lastObserver=null;this.sentHeading=NaN;this.hiddenStart=null;this.pendingInterval=null;
-        this.sync(true);this.worklet.port.postMessage({type:'visibility',visible:!document.hidden});
+        this.sync(true);this.sendControl({type:'visibility',visible:!document.hidden});
         const now=this.ctx.currentTime;this.output.gain.cancelScheduledValues(now);this.output.gain.setValueAtTime(1,now);
         if(this.debug)this.playbackBaseline=nativePlaybackStats(this.ctx);
-        this.worklet.port.postMessage({type:'start'});
+        if(this.buffered){this.bufferStatus=null;this.producerStatus=null;}
+        this.sendControl({type:'start'});
         this.syncTimer=setInterval(()=>this.sync(),50);
         this.report('');this.renderDiagnostics();
       }catch(e){
@@ -263,40 +307,41 @@
       const records=this.getRecords(),obs=this.getObserver();
       if(records!==this.lastRecords&&records?.length){
         this.lastRecords=records;
-        this.worklet.port.postMessage({type:'records-begin'});
+        this.sendControl({type:'records-begin'});
         for(let i=0;i<records.length;i+=256){
-          this.worklet.port.postMessage({type:'records-chunk',records:records.slice(i,i+256).map(r=>({id:r.id,orbit:this.orbit(r)}))});
+          this.sendControl({type:'records-chunk',records:records.slice(i,i+256).map(r=>({id:r.id,orbit:this.orbit(r)}))});
         }
-        this.worklet.port.postMessage({type:'records-end'});this.lastOrbitData=null;this.sentOrbitBlocks=null;
+        this.sendControl({type:'records-end'});this.lastOrbitData=null;this.sentOrbitBlocks=null;
       }
       const blocks=this.getOrbitData?.();
       if(blocks&&blocks!==this.lastOrbitData){
         this.lastOrbitData=blocks;
         // Send only changes. Transfer new buffers (the radar keeps its own copy).
         const fresh=blocks.filter(b=>!this.sentOrbitBlocks?.includes(b)).map(b=>({...b,key:window.SatelliteOrbits.key(b),data:b.data.slice()}));
-        this.worklet.port.postMessage({type:'orbit-data',keys:blocks.map(window.SatelliteOrbits.key),blocks:fresh,stats:this.getOrbitStats?.()},fresh.map(b=>b.data.buffer));
+        this.sendControl({type:'orbit-data',keys:blocks.map(window.SatelliteOrbits.key),blocks:fresh,stats:this.getOrbitStats?.()},fresh.map(b=>b.data.buffer));
         this.sentOrbitBlocks=blocks;
       }
-      if(obs&&obs!==this.lastObserver){this.lastObserver=obs;this.worklet.port.postMessage({type:'observer',observer:obs});}
+      if(obs&&obs!==this.lastObserver){this.lastObserver=obs;this.sendControl({type:'observer',observer:obs});}
       const h=this.heading(),f=this.displayFov(),pose=this.pose();
       // Send only changed poses; null explicitly restores the zenith mode.
       const changed=Boolean(pose)!==Boolean(this.sentPose)||Boolean(pose&&
         ['right','up','forward'].some(k=>pose[k].some((v,i)=>Math.abs(v-this.sentPose[k][i])>.0005)));
       if(force||changed||!Number.isFinite(this.sentHeading)||Math.abs(((h-this.sentHeading+180)%360+360)%360-180)>.05||f!==this.sentFov){
-        this.sentHeading=h;this.sentFov=f;this.sentPose=pose;this.worklet.port.postMessage({type:'control',heading:h,fov:f,pose});
+        this.sentHeading=h;this.sentFov=f;this.sentPose=pose;this.sendControl({type:'control',heading:h,fov:f,pose});
       }
     }
     visibility(){
       if(!this.active||!this.worklet)return;
       if(document.hidden){
-        this.hiddenStart={hide:Date.now(),before:this.lastTelemetry};
-        this.worklet.port.postMessage({type:'visibility',visible:false});
+        this.hiddenStart={hide:Date.now(),before:this.lastTelemetry,beforeBuffer:this.bufferStatus};
+        this.sendControl({type:'visibility',visible:false});
       }else{
-        this.worklet.port.postMessage({type:'visibility',visible:true});this.sync(true);
+        this.sendControl({type:'visibility',visible:true});this.sync(true);
         if(this.hiddenStart){
           const item={...this.hiddenStart,show:Date.now(),context:this.ctx.state,id:++this.snapshotId};
           this.hiddenStart=null;this.intervals.push(item);this.pendingInterval=item;
-          this.worklet.port.postMessage({type:'snapshot',id:item.id});
+          this.sendControl({type:'snapshot',id:item.id});
+          if(this.buffered)this.worklet.port.postMessage({type:'snapshot',id:item.id});
           setTimeout(()=>{if(this.pendingInterval===item){item.result='No fresh worklet response (possible interruption)';this.renderDiagnostics();}},4000);
         }
       }
@@ -304,10 +349,11 @@
     }
     telemetry(t){
       this.lastTelemetry=t;
-      this.activeMeterIds=new Set(t.meters.map(x=>x[0]));for(const [id,value] of t.meters)this.meters.set(id,value);
+      if(!this.buffered){this.activeMeterIds=new Set(t.meters.map(x=>x[0]));for(const [id,value] of t.meters)this.meters.set(id,value);}
       const i=this.pendingInterval;
       if(i&&t.id===i.id){
         i.after=t;
+        if(this.buffered){this.renderDiagnostics();return;}
         if(i.before){const wall=(t.wall-i.before.wall)/1000,audio=t.seconds-i.before.seconds,events=t.events-i.before.events,updates=t.positionUpdates-i.before.positionUpdates,sgp4=t.propagations-i.before.propagations;
           i.result='Audio '+audio.toFixed(1)+' / '+wall.toFixed(1)+' s ('+(wall>0?Math.round(audio/wall*100):0)+'%)\nNew sources: '+events+' | Updates: '+updates+'\nSGP4 calculations: '+sgp4+' | Gaps: '+(t.gaps-i.before.gaps);
           if(i.hide-i.before.wall>2500||t.wall-i.show>2500)i.result+='\nBoundary sample stale; interpretation uncertain.';
@@ -321,8 +367,8 @@
       return new Promise(resolve=>{
         this.remapResolve=resolve;
         // Stop/error also releases the waiting UI; no audio or asset reload.
-        this.remapTimer=setTimeout(()=>this.finishRemap(),3000);
-        this.worklet.port.postMessage({type:'remap'});
+        this.remapTimer=setTimeout(()=>this.finishRemap(),this.buffered?(this.bufferSeconds+5)*1000:3000);
+        this.sendControl({type:'remap'});
       });
     }
     finishRemap(){
@@ -334,7 +380,7 @@
       this.active=false;clearInterval(this.syncTimer);this.syncTimer=null;this.button.setAttribute('aria-pressed','false');
       if(!this.worklet||!this.output)return;
       const now=this.ctx.currentTime;this.output.gain.cancelScheduledValues(now);this.output.gain.setTargetAtTime(0,now,.025);
-      clearTimeout(this.stopTimer);this.stopTimer=setTimeout(()=>{if(!this.active)this.worklet.port.postMessage({type:'stop'});},150);
+      clearTimeout(this.stopTimer);this.stopTimer=setTimeout(()=>{if(!this.active)this.sendControl({type:'stop'});},150);
     }
     updateMeters(time){
       const active=this.activeMeterIds||new Set();
