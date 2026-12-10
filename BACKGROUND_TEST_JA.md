@@ -93,3 +93,21 @@ Node.jsでのテストはAudioWorkletの処理を模擬し、実際のカタロ�
 - `bufferSeconds=10` などで2〜15秒の範囲を比較できます。既定のリアルタイム再生量子は512ですが、内部HRTF処理は1664サンプルを独立して使用します（`quantum` 指定時はその候補を使用）。
 - 診断ログの `buffer` は再生キューの残量、最低残量、実際に消費した音声の時間、アンダーラン回数と秒数を、`producer` は生成済み時間と計算時間を記録します。ブラウザの出力アンダーランは引き続き `playbackStats` で別計測します。
 - 端末やブラウザがバックグラウンドWorkerを完全停止すると、蓄えた音声を使い切った後は消費が止まります。実機検証前は試験版のみとし、バックグラウンドでの連続再生が確認できるまでは従来版を保持します。
+
+### リアルタイムHRTFのFFT最適化と分割リバーブ
+
+- 通常のリアルタイムエンジンおよび先行生成Workerで、HRTFのモノラル入力は実数FFT（N/2点の複素FFT＋スペクトル復元）を使用します。左右の複素スペクトルを一つに合成し、N点の複素逆FFTの実部を左、虚部を右として取り出します。
+- 対応ブラウザではWASM SIMD（f64x2）でFFTバタフライと複素乗算を2並列処理します。非対応ブラウザは実数FFT＋左右統合のスカラー版に自動で戻ります。HRTFフィルター長、サンプルレート、同時発音数、定位設定の変更はありません。演算順序変更による浮動小数点の丸め誤差はあります。
+- `?view=sky&debug=1` で通常の最適化版。ログの `last.dspAlgorithm` は `real-packed-simd` または `real-packed-scalar` です。`&dsp=scalar` はSIMDのみを無効化、`&dsp=reference` は従来の3回FFTのWASM経路、`&dsp=js` は従来のJS経路で比較できます。
+- `?view=sky&debug=1&splitReverb=1` では、従来のフルIRを32,768サンプル（48kHzで約683ms）で分割し、先頭側をネイティブConvolverNodeに、残りを専用Workerの8,192サンプルの分割畳み込みへ送ります。元IR全体の正規化係数を両区間に適用します。後期残響だけを元々のIR時刻までバッファし、直接音・HRTF・初期反射には先行生成による遅延を加えません。
+- 分割リバーブは実機検証前の試験オプションです。無指定は元のフルIRのConvolverNode。対応しない端末や初期化失敗時もネイティブに戻ります。IRが短い場合は分割しません。Workerが遅れた場合は該当する後期残響ブロックだけを破棄し、可能な範囲でフェードして直接音を止めません。バックグラウンドのWorker停止による後期残響欠落には注意してください。
+- 分割リバーブのログは `reverb.processing`（`split` / `native`）、`reverb.late` の `misses`（未着ブロック）、`dropped`（入力転送枯渇）、`stale`（期限切れ）、`maxWorkerMs`（Worker側の最大処理時間）を確認します。Telescope Modeと同時に有効にできます。`buffered=1` では元々Workerで全リバーブを行うため分割オプションは無視します。
+
+### Androidの自動エンジン切り替え
+
+- Androidの通常URLでは、Sound Mode（コンパス・Telescope無効）は約5秒の先行生成、Compass / Telescope Mode（センサー有効）はリアルタイム実数FFT・左右統合・SIMDと分割リバーブを使用します。
+- 再生中にタブを隠すとCompass/Telescopeを解除し、Sound Modeへ移行します。復帰後もSound Modeを維持します。切替時は同じAudioContextとマスター音量を使用し、先行生成側のPCMが準備されるまで旧エンジンを維持した上で、AudioWorklet内で350msのクロスフェードを行います。音源の割り当て・再生位置はエンジン間で共有しないため、切替で音景が変わる場合があります。
+- センサーを頻繁に切り替えてもネットワーク再取得しないよう、両方のエンジンにデコード済みPCMとHRTFを保持します。通常は一方のみ生成します。待機中のリアルタイムDSPは実行しません。音源メモリは増えるため低メモリ端末での計測が必要です。
+- Android以外の通常URLではmainブランチ（1ce0776）の従来音声経路を使います。元のAudioContext設定・128サンプルDSP・FFT・ConvolverNodeを維持するため、`background-main-*.js` に既存の音声実装を隔離しました。
+- `?view=sky&debug=1` の Audio engine 選択で Auto / Main / Buffered / Realtime SIMD + split reverb / Realtime SIMD + native reverb を比較できます。AndroidのAutoからBuffered/Realtimeへの切替はその場で実行し、別のAudioContext設定が必要な切替は再読み込み後にSound Modeを開始します。
+- デバッグコピーでは `requestedEngine`, `activeEngine`, `pendingEngine`, `engineSwitches`, `engineFailure` で自動切替状況を確認できます。WorkerがOSによって完全停止された場合の先読み継続は保証されません。

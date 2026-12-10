@@ -11,6 +11,13 @@ class SatelliteBufferedPlayer extends AudioWorkletProcessor{
     this.port.onmessage=({data:m})=>{
       if(m.type==='attach'){this.channel=m.channel;this.channel.onmessage=({data:x})=>this.receive(x);}
       else if(m.type==='snapshot')this.report(m.id);
+      else if(m.type==='engine-channel'){
+        this.engineChannel=m.channel;this.engineChannel.onmessage=({data:x})=>{
+          if(x.type==='retire-engine'&&x.token>=(this.token??0)){
+            this.active=false;this.clear();this.channel.postMessage({type:'retire',generation:this.generation});
+          }
+        };
+      }
     };
   }
   recycle(packet){this.channel.postMessage({type:'recycle',buffer:packet.data.buffer},[packet.data.buffer]);}
@@ -20,7 +27,7 @@ class SatelliteBufferedPlayer extends AudioWorkletProcessor{
   }
   receive(m){
     if(m.type==='begin'){
-      this.clear();this.active=true;this.generation=m.generation;this.underruns=0;this.underrunFrames=0;this.playedFrames=0;this.maxQueued=0;this.lowWater=Infinity;this.reportFrames=0;
+      this.clear();this.active=true;this.generation=m.generation;this.token=m.token;this.underruns=0;this.underrunFrames=0;this.playedFrames=0;this.maxQueued=0;this.lowWater=Infinity;this.reportFrames=0;
     }else if(m.type==='stop'&&m.generation===this.generation){this.active=false;this.clear();}
     else if(m.type==='pcm'){
       const packet={data:new Float32Array(m.buffer),meters:m.meters,remapDone:m.remapDone};
@@ -36,7 +43,7 @@ class SatelliteBufferedPlayer extends AudioWorkletProcessor{
   process(inputs,outputs){
     const out=outputs[0];if(!out?.[0])return true;
     const left=out[0],right=out[1];this.quantumSize=left.length;
-    if(this.active&&!this.playing&&this.queued>=this.prefill){this.playing=true;this.started=true;this.fade=this.fadeFrames;this.report();}
+    if(this.active&&!this.playing&&this.queued>=this.prefill){this.playing=true;this.started=true;this.fade=this.fadeFrames;this.engineChannel?.postMessage({type:'buffer-ready',token:this.token});this.report();}
     for(let i=0;i<left.length;i++){
       if(this.active&&this.playing&&this.count){
         const packet=this.queue[this.head],k=this.offset;

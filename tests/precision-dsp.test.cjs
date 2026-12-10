@@ -50,9 +50,9 @@ function voice(p,V,filter,storage=null){
 }
 test('real KU100 output is bit-identical for both WASM and JS, including changing filters',()=>{
   const n=fftSize(48000),first=filterAt(n,30,.7),second=filterAt(n,147,.25),third=filterAt(n,265,.9);
-  for(const [mode,enable] of [['auto',true],['js',true],['auto',false]]){
+  for(const [mode,enable] of [['reference',true],['js',true],['reference',false]]){
     const {p,V}=processor(mode,enable),v=voice(p,V,first),ref={filter:first.slice(),target:first.slice()};
-    assert.equal(Boolean(p.wasm),mode==='auto'&&enable);
+    assert.equal(Boolean(p.wasm),mode==='reference'&&enable);
     for(let block=0;block<650;block++){
       if(block===20||block===300){const f=block===20?second:third;v.target.set(f);v.filterMoving=true;ref.target.set(f);}
       [p.dryL,p.wetL,p.dryR,p.wetR].forEach(a=>a.fill(0));
@@ -64,7 +64,7 @@ test('real KU100 output is bit-identical for both WASM and JS, including changin
 });
 
 test('resident WASM filters, envelopes and mixed output exactly match the JS fallback',()=>{
-  const a=processor('auto',true,source,2),b=processor('js');
+  const a=processor('reference',true,source,2),b=processor('js');
   const f=filterAt(a.p.n,52,.83),next=filterAt(a.p.n,121,.4);
   const va=voice(a.p,a.V,f,a.p.wasm.voiceStorage()),vb=voice(b.p,b.V,f);
   assert.equal(va.filter.buffer,a.p.wasm.memory.buffer);
@@ -93,7 +93,7 @@ for(const B of [512,1664])test(B+'-frame overlap-save preserves full HRTF and WA
   assert.equal(SatelliteDSP.selectBlock(1664),1664);assert.equal(fftSize(48000,1664),2048);
   assert.equal(SatelliteDSP.selectBlock(1536),1536);assert.equal(SatelliteDSP.selectBlock(640),640);
   assert.equal(SatelliteDSP.selectBlock(1664,1664,22050),128);
-  const a=processor('auto',true,source,2,B),b=processor('js',true,source,0,B);
+  const a=processor('reference',true,source,2,B),b=processor('js',true,source,0,B);
   const first=filterAt(n,30,.7),next=filterAt(n,147,.25);
   const va=voice(a.p,a.V,first,a.p.wasm.voiceStorage()),vb=voice(b.p,b.V,first);
   assert.equal(a.p.wasm.block,B);assert.equal(a.p.wasm.n,n);
@@ -110,7 +110,7 @@ for(const B of [512,1664])test(B+'-frame overlap-save preserves full HRTF and WA
   }
 });
 for(const B of [512,1664])test(B+'-frame FFT produces the same static stereo linear convolution across block boundaries',()=>{
-  const a=processor('auto',true,source,2,128),b=processor('auto',true,source,2,B);
+  const a=processor('reference',true,source,2,128),b=processor('reference',true,source,2,B);
   const va=voice(a.p,a.V,filterAt(a.p.n,73,.87),a.p.wasm.voiceStorage());
   const vb=voice(b.p,b.V,filterAt(b.p.n,73,.87),b.p.wasm.voiceStorage());
   va.filterMoving=vb.filterMoving=false;
@@ -131,7 +131,7 @@ for(const B of [512,1664])test(B+'-frame FFT produces the same static stereo lin
 
 test('silent-source shortcut preserves FIR tails and per-sample envelopes',()=>{
   const B=1664;
-  for(const mode of ['auto','js']){
+  for(const mode of ['reference','js']){
     const a=processor(mode,true,source,2,B),b=processor(mode,true,source,2,B);
     const f=filterAt(a.p.n,61,.56);
     const va=voice(a.p,a.V,f,a.p.wasm?.voiceStorage()),vb=voice(b.p,b.V,f,b.p.wasm?.voiceStorage());
@@ -144,5 +144,40 @@ test('silent-source shortcut preserves FIR tails and per-sample envelopes',()=>{
       for(const field of ['dryL','dryR','wetL','wetR','gain','wets'])exact(a.p[field],b.p[field]);
       exact(va.history,vb.history);assert.equal(va.g,vb.g);assert.equal(va.w,vb.w);assert.equal(va.meter,vb.meter);
     }
+  }
+});
+
+test('real-packed SIMD, scalar WASM and pure JS match the original stereo convolution with dynamic KU100 filters',()=>{
+  for(const B of [128,512,1664]){
+    const ref=processor('reference',true,source,2,B),fr=filterAt(ref.p.n,83,.87),ft=filterAt(ref.p.n,285,.39);
+    const variants=[processor('auto',true,source,2,B),processor('scalar',true,source,2,B),processor('auto',false,source,0,B)];
+    assert.equal(variants[0].p.wasm.simd,true);
+    // Force the same scalar WASM path used on browsers without SIMD.
+    assert.equal(variants[1].p.wasm.simd,false);assert.ok(variants[1].p.wasm.fast?.reconstruct);
+    const all=[ref,...variants],voices=all.map(({p,V})=>voice(p,V,fr,p.wasm?.voiceStorage()));
+    let max=0;
+    for(let k=0;k<100;k++){
+      for(let i=0;i<all.length;i++){
+        const p=all[i].p,v=voices[i];
+        if(k===20||k===70){v.target.set(k===20?ft:fr);v.filterMoving=true;v.goal=k===20?.21:.8;v.wet=k===20?.7:.25;}
+        for(const field of ['dryL','dryR','wetL','wetR'])p[field].fill(0);
+        p.renderVoice(v,k*B);
+        if(i)for(const field of ['dryL','dryR','wetL','wetR'])for(let j=0;j<B;j++){
+          assert.ok(Number.isFinite(p[field][j]));max=Math.max(max,Math.abs(p[field][j]-ref.p[field][j]));
+        }
+        exact(v.history,voices[0].history);exact(v.filter,voices[0].filter);
+      }
+    }
+    assert.ok(max<1e-6,'real-packed stereo error '+max);
+    console.log(B+'-frame real-packed stereo maximum absolute difference:',max);
+  }
+});
+test('SIMD FFT supports all common sample rates and matches scalar complex FFT',()=>{
+  for(const rate of [22050,44100,48000,96000,192000])for(const B of [128,1664]){
+    const n=fftSize(rate,B),f=new FFT(n),w=new SatelliteWasmFFT(n,f,0,B),h=Float32Array.from({length:n},(_,i)=>Math.sin(i*.9)*.4),r=h.slice(),im=new Float32Array(n);
+    w.re.set(h);w.im.fill(0);w.fast.fft(n,0,0,w.stride,4*w.stride,5*w.stride,6*w.stride);
+    f.run(r,im);for(let i=0;i<n;i++){assert.ok(Math.abs(w.re[i]-r[i])<1e-7);assert.ok(Math.abs(w.im[i]-im[i])<1e-7);}
+    w.fast.fft(n,1,0,w.stride,4*w.stride,5*w.stride,6*w.stride);
+    for(let i=0;i<n;i++){assert.ok(Math.abs(w.re[i]-h[i])<1e-6);assert.ok(Math.abs(w.im[i])<1e-6);}
   }
 });

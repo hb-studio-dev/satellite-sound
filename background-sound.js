@@ -43,7 +43,7 @@
       this.pendingInterval=null;
       const query=new URLSearchParams(location.search);
       this.debug=query.get('debug')==='1';this.bypassReverb=this.debug&&query.get('reverb')==='off';
-      this.buffered=query.get('buffered')==='1';const seconds=Number(query.get('bufferSeconds'));
+      this.buffered=options.audioMode==='buffered'||query.get('buffered')==='1';this.wantSplitReverb=(options.audioMode==='realtime'||query.get('splitReverb')==='1')&&!this.buffered&&!this.bypassReverb;const seconds=Number(query.get('bufferSeconds'));
       this.bufferSeconds=Number.isFinite(seconds)&&seconds>=2&&seconds<=15?seconds:5;
       this.bufferStatus=null;this.producerStatus=null;
       this.playbackBaseline=null;
@@ -52,12 +52,12 @@
     }
     setupDiagnostics(){
       if(!this.debug)return;
-      const panel=document.createElement('details');panel.open=true;
+      const panel=document.createElement('details');this.debugPanel=panel;panel.open=true;
       panel.style.cssText='position:fixed;z-index:100;bottom:12px;left:12px;max-width:calc(100vw - 24px);padding:9px 12px;border:1px solid #69e1ce;border-radius:8px;background:#101a26;color:#e4eef7;font:12px/1.5 system-ui;max-height:42vh;overflow:auto;';
       const title=document.createElement('summary');title.textContent='AudioWorklet diagnostics';panel.append(title);
       this.debugText=document.createElement('pre');this.debugText.style.cssText='white-space:pre-wrap;margin:6px 0;';panel.append(this.debugText);
       const button=document.createElement('button');button.textContent='Copy report';
-      button.onclick=async()=>{const playback=nativePlaybackStats(this.ctx);const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint,renderQuantumSize:this.ctx?.renderQuantumSize,session:navigator.audioSession?.type,reverb:{enabled:!this.bypassReverb,durationSeconds:this.ir?.duration,channels:this.ir?.numberOfChannels,processing:this.buffered?'worker':'native'},engine:this.buffered?'buffered':'realtime',buffer:this.bufferStatus,producer:this.producerStatus,playbackStats:playback,playbackSinceStart:playbackDelta(playback,this.playbackBaseline),radar:this.getRadarStats?.(),last:this.lastTelemetry,intervals:this.intervals},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
+      button.onclick=async()=>{const playback=nativePlaybackStats(this.ctx);const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint,renderQuantumSize:this.ctx?.renderQuantumSize,session:navigator.audioSession?.type,reverb:{enabled:!this.bypassReverb,durationSeconds:this.ir?.duration,channels:this.ir?.numberOfChannels,processing:this.buffered?'worker':(this.currentStage?.lateNode||this.lateNode)?'split':'native',late:this.lateStatus,splitError:this.splitError},engine:this.buffered?'buffered':'realtime',buffer:this.bufferStatus,producer:this.producerStatus,playbackStats:playback,playbackSinceStart:playbackDelta(playback,this.playbackBaseline),radar:this.getRadarStats?.(),last:this.lastTelemetry,intervals:this.intervals,...this.diagnosticsExtra?.()},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
       panel.append(button);document.body.append(panel);this.renderDiagnostics();
     }
     renderDiagnostics(){
@@ -67,12 +67,14 @@
       const playback=nativePlaybackStats(this.ctx),delta=playbackDelta(playback,this.playbackBaseline);
       if(playback)lines.push('Native underruns: '+(delta?.underrunEvents??playback.underrunEvents)+' | duration: '+((delta?.underrunDuration??playback.underrunDuration??0)*1000).toFixed(1)+' ms');
       else lines.push('Native playback statistics: unavailable');
+      if(this.currentStage?.lateNode||this.lateNode)lines.push('Late reverb: worker | missed blocks: '+(this.lateStatus?.misses??0)+' | dropped captures: '+(this.lateStatus?.dropped??0));
+      if(this.splitError)lines.push('Split reverb fallback: '+this.splitError);
       if(this.buffered){
         const b=this.bufferStatus,p=this.producerStatus;
         lines.push('Engine: buffered PCM ('+this.bufferSeconds+' s target)',b?'Queue: '+b.bufferedSeconds.toFixed(2)+' s | underruns: '+b.underruns+' | played: '+b.playedSeconds.toFixed(1)+' s':'Prebuffering…');
         if(p)lines.push('Producer: '+p.producedSeconds.toFixed(1)+' s generated | peak chunk: '+p.maxChunkMs.toFixed(1)+' ms');
       }
-      if(t)lines.push('Audio: '+t.seconds.toFixed(1)+' s | Sources: '+t.events,'50ms updates: '+t.positionUpdates,'SGP4: '+t.propagations+' | Precomputed: '+(t.predictions||0)+' | Catalog: '+t.catalog,'Voices: '+t.voices+' | Sweep: '+t.passMs+' ms','DSP: '+(t.dsp==='wasm'?'WASM DSP':'JavaScript DSP'),'Voice pool: '+(t.voicePool??'-')+' | Extra voice allocations: '+(t.voiceAllocations??'-'),'Max process gap: '+t.maxGap+' ms | >500ms: '+t.gaps,
+      if(t)lines.push('Audio: '+t.seconds.toFixed(1)+' s | Sources: '+t.events,'50ms updates: '+t.positionUpdates,'SGP4: '+t.propagations+' | Precomputed: '+(t.predictions||0)+' | Catalog: '+t.catalog,'Voices: '+t.voices+' | Sweep: '+t.passMs+' ms','DSP: '+(t.dsp==='wasm'?'WASM DSP':'JavaScript DSP')+' | '+(t.dspAlgorithm??'reference'),'Voice pool: '+(t.voicePool??'-')+' | Extra voice allocations: '+(t.voiceAllocations??'-'),'Max process gap: '+t.maxGap+' ms | >500ms: '+t.gaps,
         'Render mean/max: '+(t.renderMeanMs??0).toFixed(2)+' / '+(t.renderMaxMs??0).toFixed(2)+' ms',
         'Deadline overruns: '+(t.overBudget??0)+' / '+(t.renderCount??0)+' | Delayed callbacks: '+(t.lateGaps??0)+' ('+(t.timingClock??'-')+')',
         'Peak DSP/control/orbit: '+(t.dspMaxMs??0)+' / '+(t.controlMaxMs??0)+' / '+(t.orbitMaxMs??0)+' ms | Orbit deferrals: '+(t.orbitDeferrals??0),
@@ -157,8 +159,62 @@
       }
       return bank;
     }
+    async prepareSplitReverb(){
+      if(!this.wantSplitReverb||this.lateNode||!this.ir)return;
+      let worker,node;
+      try{
+        await import('./background-buffered-reverb.js?v=1');
+        const rate=this.ctx.sampleRate,chunk=8192,delayBlocks=4,split=chunk*delayBlocks;
+        let impulse=this.ir;
+        if(impulse.sampleRate!==rate){
+          const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+          const context=new Offline(impulse.numberOfChannels,Math.ceil(impulse.duration*rate),rate);
+          const source=context.createBufferSource();source.buffer=impulse;source.connect(context.destination);source.start();
+          impulse=await context.startRendering();
+        }
+        if(impulse.length<=split)return;
+        const channels=Array.from({length:impulse.numberOfChannels},(_,i)=>impulse.getChannelData(i));
+        const scale=globalThis.SatelliteBufferedReverb.irScale(channels,rate);
+        const early=this.ctx.createBuffer(channels.length,split,rate);
+        const tail=channels.map((c,i)=>{
+          const a=early.getChannelData(i);for(let j=0;j<split;j++)a[j]=c[j]*scale;
+          const b=c.slice(split);for(let j=0;j<b.length;j++)b[j]*=scale;return b;
+        });
+        await this.ctx.audioWorklet.addModule('./background-late-reverb-player.js?v=2');
+        node=new AudioWorkletNode(this.ctx,'satellite-late-reverb',{numberOfInputs:1,numberOfOutputs:1,
+          outputChannelCount:[2],channelCount:2,channelCountMode:'explicit',
+          processorOptions:{chunk,delayBlocks,capacity:12}});
+        worker=new Worker('./background-late-reverb-worker.js?v=1',{type:'module'});
+        const channel=new MessageChannel();
+        node.port.postMessage({type:'attach',channel:channel.port1},[channel.port1]);
+        let timer;
+        try{await new Promise((resolve,reject)=>{
+          timer=setTimeout(()=>reject(Error('Late reverb initialization timed out')),30000);
+          worker.onmessage=({data:m})=>m.type==='ready'?resolve():reject(Error(m.message));
+          worker.onerror=e=>reject(Error(e.message||'Late reverb initialization failed'));
+          worker.postMessage({type:'init',rate,chunk,ir:tail,channel:channel.port2},[channel.port2,...tail.map(c=>c.buffer)]);
+        });}finally{clearTimeout(timer);}
+        this.lateNode=node;this.lateWorker=worker;this.earlyIR=early;this.splitError=null;
+        const fail=message=>{
+          this.splitError=message;this.wantSplitReverb=false;
+          try{this.send?.disconnect(node);}catch{}node.disconnect();worker.terminate();
+          this.lateNode=this.lateWorker=this.earlyIR=null;
+          if(this.send)this.resetReverb();this.renderDiagnostics();
+        };
+        worker.onerror=e=>fail(e.message||'Late reverb worker failed');
+        node.onprocessorerror=()=>fail('Late reverb worklet failed');
+        node.port.onmessage=({data:m})=>{if(m.type==='late-status'){this.lateStatus=m;this.renderDiagnostics();}};
+      }catch(e){node?.disconnect();worker?.terminate();this.splitError=e.message;this.wantSplitReverb=false;}
+    }
     resetReverb(){
       if(this.buffered)return; // Completed stereo PCM already includes the reverb.
+      if(this.lateNode){
+        if(this.reverb){this.send.disconnect(this.reverb);this.reverb.disconnect();}
+        this.reverb=this.ctx.createConvolver();this.reverb.normalize=false;this.reverb.buffer=this.earlyIR;
+        this.send.connect(this.reverb).connect(this.mix);
+        if(!this.lateConnected){this.send.connect(this.lateNode).connect(this.mix);this.lateConnected=true;}
+        return;
+      }
       if(!this.bypassReverb){super.resetReverb();return;}
       // Debug A/B only: preserve the wet signal's energy without running
       // ConvolverNode. Connect once; subsequent starts must not double it.
@@ -168,11 +224,12 @@
     sendControl(message,transfers=[]){(this.producer||this.worklet.port).postMessage(message,transfers);}
     async setupBackground(){
       const buffered=this.buffered,rate=this.ctx.sampleRate;
-      await this.ctx.audioWorklet.addModule(buffered?'./background-buffered-player.js?v=1':'./background-processor.js?v=buffered-1');
+      await this.ctx.audioWorklet.addModule(buffered?'./background-buffered-player.js?v=2':'./background-processor.js?v=adaptive-1');
       const preferred=renderingOptions().renderSizeHint;
       const block=buffered?selectBlock(preferred,preferred,rate):selectBlock(this.ctx.renderQuantumSize,this.renderSizeHint??preferred,rate);
       const bank=rate===48000&&this.bankBlock===block&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx,undefined,block);
-      const processorOptions={config:CFG,assetCount:this.assets.length,blockSize:block,dsp:new URLSearchParams(location.search).get('dsp')==='js'?'js':'auto'};
+      const dsp=new URLSearchParams(location.search).get('dsp');
+      const processorOptions={config:CFG,assetCount:this.assets.length,blockSize:block,dsp:['js','reference','scalar'].includes(dsp)?dsp:'auto'};
       const chunk=8192,capacity=Math.ceil(this.bufferSeconds*rate/chunk),prefill=Math.ceil(this.bufferSeconds*.8*rate/chunk)*chunk;
       const node=new AudioWorkletNode(this.ctx,buffered?'satellite-buffered-player':'satellite-background',{
         numberOfInputs:0,numberOfOutputs:buffered?1:2,outputChannelCount:buffered?[2]:[2,2],
@@ -180,14 +237,14 @@
       this.worklet=node;
       let resolveReady,rejectReady;const ready=new Promise((r,j)=>{resolveReady=r;rejectReady=j;});ready.catch(()=>{});
       const timeout=setTimeout(()=>rejectReady(Error('Audio initialization timed out')),180000);
-      const fail=message=>{clearTimeout(timeout);rejectReady(Error(message));this.report(message);this.active=false;this.finishRemap();clearInterval(this.syncTimer);this.producer?.terminate();if(this.output){const now=this.ctx.currentTime;this.output.gain.cancelScheduledValues(now);this.output.gain.setTargetAtTime(0,now,.025);}this.button.setAttribute('aria-pressed','false');this.renderDiagnostics();};
+      const fail=message=>{clearTimeout(timeout);rejectReady(Error(message));this.report(message);this.active=false;this.finishRemap();clearInterval(this.syncTimer);this.producer?.terminate();if(this.output){const now=this.ctx.currentTime;this.output.gain.cancelScheduledValues(now);this.output.gain.setTargetAtTime(0,now,.025);}this.button.setAttribute('aria-pressed','false');this.onEngineFailure?.(message);this.renderDiagnostics();};
       node.onprocessorerror=()=>fail('Background audio processor failed. Reload to retry.');
       const receive=({data:m})=>{
         if(m.type==='ready'){clearTimeout(timeout);resolveReady();}
         else if(m.type==='error')fail(m.message);
         else if(m.type==='remap-done')this.finishRemap();
         else if(m.type==='telemetry')this.telemetry(m);
-        else if(m.type==='meters'){this.activeMeterIds=new Set(m.meters.map(x=>x[0]));for(const [id,value] of m.meters)this.meters.set(id,value);}
+        else if(m.type==='meters'){this.activeMeterIds=new Set(m.meters.map(x=>x[0]));for(const [id,value] of m.meters)this.meters.set(id,value);this.onMeters?.();}
         else if(m.type==='buffer-status'){
           this.bufferStatus=m;const i=this.pendingInterval;
           if(i&&this.buffered&&m.id===i.id){
@@ -209,7 +266,7 @@
         if(buffered){
           // No SharedArrayBuffer or cross-origin isolation is necessary.
           const channel=new MessageChannel();
-          const worker=new Worker('./background-buffered-worker.js?v=1',{type:'module'});
+          const worker=new Worker('./background-buffered-worker.js?v=3',{type:'module'});
           this.producer=worker;worker.onmessage=receive;worker.onerror=e=>fail(e.message||'Buffered audio worker failed. Reload to retry.');
           let ir=null;
           if(!this.bypassReverb){
@@ -233,7 +290,10 @@
           await this.decodeAssets(new Offline(2,1,48000));
         }
         this.sendControl({type:'assets-begin',bank},[bank.buffer]);this.bank=null;
-        for(const {kind,url,rate,pcm} of this.assets)this.sendControl({type:'asset',kind,asset:{url,rate,pcm}},[pcm.buffer]);
+        for(const {kind,url,rate,pcm} of this.assets){
+          const data=this.copyAssets?pcm.slice():pcm;
+          this.sendControl({type:'asset',kind,asset:{url,rate,pcm:data}},[data.buffer]);
+        }
         this.sendControl({type:'assets-end'});
         await ready;this.assets=[];
       }finally{clearTimeout(timeout);this.loading.hidden=true;}
@@ -284,6 +344,8 @@
         if(!this.ready)await this.preloadPromise;
         if(!current())return;
         if(!this.ready||this.ctx.state!=='running')throw Error('Audio unavailable');
+        await this.prepareSplitReverb();
+        if(!current())return;
         if(!this.output)this.setupGraph();
         await this.ensureBackground();
         if(!current())return;
@@ -295,6 +357,7 @@
         const now=this.ctx.currentTime;this.output.gain.cancelScheduledValues(now);this.output.gain.setValueAtTime(1,now);
         if(this.debug)this.playbackBaseline=nativePlaybackStats(this.ctx);
         if(this.buffered){this.bufferStatus=null;this.producerStatus=null;}
+        this.lateNode?.port.postMessage({type:'start'});
         this.sendControl({type:'start'});
         this.syncTimer=setInterval(()=>this.sync(),50);
         this.report('');this.renderDiagnostics();
@@ -380,7 +443,7 @@
       this.active=false;clearInterval(this.syncTimer);this.syncTimer=null;this.button.setAttribute('aria-pressed','false');
       if(!this.worklet||!this.output)return;
       const now=this.ctx.currentTime;this.output.gain.cancelScheduledValues(now);this.output.gain.setTargetAtTime(0,now,.025);
-      clearTimeout(this.stopTimer);this.stopTimer=setTimeout(()=>{if(!this.active)this.sendControl({type:'stop'});},150);
+      clearTimeout(this.stopTimer);this.stopTimer=setTimeout(()=>{if(!this.active){this.sendControl({type:'stop'});this.lateNode?.port.postMessage({type:'stop'});}},150);
     }
     updateMeters(time){
       const active=this.activeMeterIds||new Set();

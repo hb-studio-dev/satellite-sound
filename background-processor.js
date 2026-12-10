@@ -1,6 +1,6 @@
-import './background-dsp.js?v=ambient-2';
-import './background-wasm-bytes.js?v=2';
-import './background-wasm-fft.js?v=ambient-1';
+import './background-dsp.js?v=fast-1';
+import './background-wasm-bytes.js?v=fast-1';
+import './background-wasm-fft.js?v=fast-1';
 import './sound-config.js?v=config-4';
 import './background-telescope-math.js?v=3';
 import './background-orbits.js?v=worker-1';
@@ -44,9 +44,11 @@ class SatelliteBackgroundProcessor extends RendererBase{
     // The scratch is reused sequentially for every voice. Initialize the small
     // WASM module before rendering starts; JavaScript is a functional fallback.
     this.wasm=null;
+    this.fastDSP=options.processorOptions.dsp!=='reference'&&options.processorOptions.dsp!=='js';
     if(options.processorOptions.dsp!=='js'){
-      try{this.wasm=new globalThis.SatelliteWasmFFT(this.n,this.fft,Math.max(0,2*(options.processorOptions.assetCount||0)),this.blockSize);}catch{}
+      try{this.wasm=new globalThis.SatelliteWasmFFT(this.n,this.fft,Math.max(0,2*(options.processorOptions.assetCount||0)),this.blockSize,options.processorOptions.dsp!=='scalar');}catch{}
     }
+    this.halfFFT=this.fastDSP&&!this.wasm?new FFT(this.n/2):null;
     this.scratch=this.wasm||{re:new Float32Array(this.n),im:new Float32Array(this.n),outR:new Float32Array(this.n),outI:new Float32Array(this.n)};
     this.filterAlpha=1-Math.exp(-this.blockSize/(sampleRate*.12));
     this.meterAttack=Math.exp(-this.blockSize/(sampleRate*.025));this.meterRelease=Math.exp(-this.blockSize/(sampleRate*4));
@@ -75,7 +77,12 @@ class SatelliteBackgroundProcessor extends RendererBase{
         this.headingTarget=m.heading;this.pose=m.pose??null;this.fov=clamp(m.fov,.001,this.cfg.audioFov-.001);
       }
       else if(m.type==='remap'){this.beginRemap();}
-      else if(m.type==='start'){this.remap=null;this.running=true;this.clearVoices();this.blocked.clear();this.firstSound=null;this.nextControl=this.frames;this.lastWall=0;this.maxGap=0;this.gaps=0;this.renderCount=0;this.renderTotalMs=0;this.renderMaxMs=0;this.overBudget=0;this.lateGaps=0;this.orbitDeferrals=0;this.orbitMaxMs=0;this.controlMaxMs=0;this.dspMaxMs=0;this.epoch=Date.now()-this.frames/sampleRate*1000;}
+      else if(m.type==='engine-channel'){
+        this.engineChannel=m.channel;this.engineChannel.onmessage=({data:x})=>{
+          if(x.type==='retire-engine'&&x.token>=(this.engineToken??0))this.port.onmessage({data:{type:'stop'}});
+        };
+      }
+      else if(m.type==='start'){this.engineToken=m.token??0;this.blockAt=0;this.remap=null;this.running=true;this.clearVoices();this.blocked.clear();this.firstSound=null;this.nextControl=this.frames;this.lastWall=0;this.maxGap=0;this.gaps=0;this.renderCount=0;this.renderTotalMs=0;this.renderMaxMs=0;this.overBudget=0;this.lateGaps=0;this.orbitDeferrals=0;this.orbitMaxMs=0;this.controlMaxMs=0;this.dspMaxMs=0;this.epoch=Date.now()-this.frames/sampleRate*1000;}
       else if(m.type==='stop'){this.remap=null;this.running=false;this.clearVoices();this.blocked.clear();this.dryL.fill(0);this.dryR.fill(0);this.wetL.fill(0);this.wetR.fill(0);}
       else if(m.type==='visibility'){this.visible=m.visible;if(this.visible)this.report();}
       else if(m.type==='snapshot')this.report(m.id);
@@ -121,7 +128,7 @@ class SatelliteBackgroundProcessor extends RendererBase{
     this.retiring.length=0;this.blocked.clear();
   }
   report(id){
-    this.port.postMessage({type:'telemetry',id,wall:Date.now(),seconds:this.frames/sampleRate,events:this.events,positionUpdates:this.positionUpdates,propagations:this.propagations,predictions:this.predictions,dsp:this.wasm?'wasm':'js',voiceAllocations:this.voiceAllocations,voicePool:this.voicePool.length,maxGap:this.maxGap,gaps:this.gaps,voices:this.voices.size,meters:Array.from(this.voices,([id,v])=>[id,v.meter]),catalog:this.records.length,passMs:this.lastPassMs||0,
+    this.port.postMessage({type:'telemetry',id,wall:Date.now(),seconds:this.frames/sampleRate,events:this.events,positionUpdates:this.positionUpdates,propagations:this.propagations,predictions:this.predictions,dsp:this.wasm?'wasm':'js',dspAlgorithm:this.fastDSP?(this.wasm?.simd?'real-packed-simd':'real-packed-scalar'):'reference',voiceAllocations:this.voiceAllocations,voicePool:this.voicePool.length,maxGap:this.maxGap,gaps:this.gaps,voices:this.voices.size,meters:Array.from(this.voices,([id,v])=>[id,v.meter]),catalog:this.records.length,passMs:this.lastPassMs||0,
       workerPropagations:this.workerStats?.workerPropagations??0,serverBlocks:this.workerStats?.serverBlocks??0,
       localBlocks:this.workerStats?.localBlocks??0,coverageEnd:globalThis.SatelliteOrbits.coverageEnd(this.orbitBlocks,Date.now(),this.records.length),
       orbitAgeMs:this.lastOrbitMs===null?null:Math.max(0,Date.now()-this.lastOrbitMs),
@@ -271,8 +278,13 @@ class SatelliteBackgroundProcessor extends RendererBase{
     else if(v.tailBlocks>0)v.tailBlocks--;
     else return;
     const {re,im,outR:rr,outI:ii}=this.scratch;
-    if(this.wasm){this.wasm.forward(h);this.wasm.loadFilter(v.filter);}
-    else{re.set(h);im.fill(0);this.fft.run(re,im);}
+    if(this.wasm){
+      if(this.fastDSP)this.wasm.realForward(h);else this.wasm.forward(h);
+      this.wasm.loadFilter(v.filter);
+    }else if(this.fastDSP){
+      for(let i=0;i<n/2;i++){rr[i]=h[2*i];ii[i]=h[2*i+1];}
+      this.halfFFT.run(rr,ii);globalThis.SatelliteDSP.reconstructReal(n,rr,ii,this.fft.cos,this.fft.sin,re,im);
+    }else{re.set(h);im.fill(0);this.fft.run(re,im);}
     // Keep the exact original f32-rounded smoothing, but stop repeating it
     // once every coefficient is unchanged by another step. A fresh target
     // re-enables smoothing, including when a short source was silent.
@@ -284,6 +296,19 @@ class SatelliteBackgroundProcessor extends RendererBase{
         if(v.filter[i]!==old||(old===0&&1/v.filter[i]!==1/old))changed=true;
       }
       v.filterMoving=changed;
+    }
+    if(this.fastDSP){
+      if(this.wasm){
+        this.wasm.packedInverse(v.filter);
+        this.wasm.mix(this.dryL,this.wetL);this.wasm.mix(this.dryR,this.wetR,true);
+      }else{
+        globalThis.SatelliteDSP.packStereo(n,re,im,v.filter,rr,ii);this.fft.run(rr,ii,true);
+        for(let i=0;i<this.blockSize;i++){
+          const j=n-this.blockSize+i,l=rr[j]*this.gain[i],r=ii[j]*this.gain[i],w=this.wets[i];
+          this.dryL[i]+=l*(1-w);this.wetL[i]+=l*w;this.dryR[i]+=r*(1-w);this.wetR[i]+=r*w;
+        }
+      }
+      return;
     }
     for(let ch=0;ch<2;ch++){
       const off=ch*n*2,fr=v.filter;
@@ -327,6 +352,11 @@ class SatelliteBackgroundProcessor extends RendererBase{
   process(inputs,outputs){
     const a=outputs[0],b=outputs[1];if(!a?.[0])return true;
     this.quantumSize=a[0].length;
+    // Standby Android stage: do not loop through samples or run any DSP.
+    if(!this.running){
+      for(const c of a)c.fill(0);if(b)for(const c of b)c.fill(0);
+      this.frames+=this.quantumSize;this.blockAt=0;this.lastWall=0;return true;
+    }
     const begin=monotonic(),now=Date.now(),budget=this.quantumSize/sampleRate*1000;
     if(this.running&&this.lastWall){const gap=now-this.lastWall;this.maxGap=Math.max(gap,this.maxGap);if(gap>500)this.gaps++;if(gap>Math.max(10,2*budget))this.lateGaps++;}this.lastWall=this.running?now:0;
     // Use the larger internal block only after the context reports a

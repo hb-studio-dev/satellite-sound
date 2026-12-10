@@ -36,7 +36,7 @@ function control(m){
     generation++;running=true;producedFrames=0;processingMs=0;maxChunkMs=0;latestMeters=null;remapDone=false;
     renderer.frames=0;renderer.blockAt=0;renderer.lastReport=0;renderer.lastMeter=0;renderer.pass=null;renderer.nextPass=0;renderer.candidates.clear();
     if(reverb)reverb.reset();
-    renderer.port.onmessage({data:m});channel.postMessage({type:'begin',generation});schedule();return;
+    renderer.port.onmessage({data:m});channel.postMessage({type:'begin',generation,token:m.token});schedule();return;
   }
   if(m.type==='stop'){
     running=false;renderer.port.onmessage({data:m});channel.postMessage({type:'stop',generation});return;
@@ -47,13 +47,14 @@ onmessage=async({data:m})=>{
   try{
     if(m.type==='init'){
       rate=m.rate;globalThis.sampleRate=rate;chunk=m.chunk;capacity=m.capacity;channel=m.channel;
-      await import('./background-processor.js?v=buffered-1');
+      await import('./background-processor.js?v=adaptive-1');
       await import('./background-buffered-reverb.js?v=1');
       renderer=new globalThis.SatelliteBackgroundRenderer({port:{postMessage:onRenderMessage},processorOptions:{...m.processorOptions,buffered:true}});
       wet=[new Float32Array(chunk),new Float32Array(chunk)];
       if(m.ir?.length)reverb=new SatelliteBufferedReverb.BufferedReverb(m.ir,rate,chunk);
       for(let i=0;i<capacity;i++)free.push(new ArrayBuffer(chunk*2*4));
       channel.onmessage=({data:x})=>{
+        if(x.type==='retire'&&x.generation===generation)control({type:'stop'});
         if(x.type==='recycle'&&x.buffer?.byteLength===chunk*2*4&&free.length<capacity){free.push(x.buffer);schedule();}
       };
       ready=true;for(const message of pending)control(message);pending=[];return;
