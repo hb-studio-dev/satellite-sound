@@ -18,7 +18,7 @@
   class SatelliteBackgroundSound extends Base {
     constructor(options){
       super(options);
-      this.getOrbitData=options.getOrbitData;this.getOrbitStats=options.getOrbitStats;this.getRecords=options.getRecords;this.getObserver=options.getObserver;this.pose=options.pose??(()=>null);
+      this.getOrbitData=options.getOrbitData;this.getOrbitStats=options.getOrbitStats;this.getRadarStats=options.getRadarStats;this.getRecords=options.getRecords;this.getObserver=options.getObserver;this.pose=options.pose??(()=>null);
       this.lastRecords=null;this.lastOrbitData=null;this.lastObserver=null;this.sentHeading=NaN;this.hiddenStart=null;
       this.intervals=[];this.syncTimer=null;this.lastTelemetry=null;this.snapshotId=0;
       this.pendingInterval=null;
@@ -33,7 +33,7 @@
       const title=document.createElement('summary');title.textContent='AudioWorklet diagnostics';panel.append(title);
       this.debugText=document.createElement('pre');this.debugText.style.cssText='white-space:pre-wrap;margin:6px 0;';panel.append(this.debugText);
       const button=document.createElement('button');button.textContent='Copy report';
-      button.onclick=async()=>{const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint,renderQuantumSize:this.ctx?.renderQuantumSize,session:navigator.audioSession?.type,last:this.lastTelemetry,intervals:this.intervals},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
+      button.onclick=async()=>{const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint,renderQuantumSize:this.ctx?.renderQuantumSize,session:navigator.audioSession?.type,radar:this.getRadarStats?.(),last:this.lastTelemetry,intervals:this.intervals},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
       panel.append(button);document.body.append(panel);this.renderDiagnostics();
     }
     renderDiagnostics(){
@@ -43,6 +43,7 @@
       if(t)lines.push('Audio: '+t.seconds.toFixed(1)+' s | Sources: '+t.events,'50ms updates: '+t.positionUpdates,'SGP4: '+t.propagations+' | Precomputed: '+(t.predictions||0)+' | Catalog: '+t.catalog,'Voices: '+t.voices+' | Sweep: '+t.passMs+' ms','DSP: '+(t.dsp==='wasm'?'WASM DSP':'JavaScript DSP'),'Voice pool: '+(t.voicePool??'-')+' | Extra voice allocations: '+(t.voiceAllocations??'-'),'Max process gap: '+t.maxGap+' ms | >500ms: '+t.gaps,
         'Render mean/max: '+(t.renderMeanMs??0).toFixed(2)+' / '+(t.renderMaxMs??0).toFixed(2)+' ms',
         'Deadline overruns: '+(t.overBudget??0)+' / '+(t.renderCount??0)+' | Delayed callbacks: '+(t.lateGaps??0)+' ('+(t.timingClock??'-')+')',
+        'Peak DSP/control/orbit: '+(t.dspMaxMs??0)+' / '+(t.controlMaxMs??0)+' / '+(t.orbitMaxMs??0)+' ms | Orbit deferrals: '+(t.orbitDeferrals??0),
         'Worker SGP4: '+(t.workerPropagations??0)+' | Server/local blocks: '+(t.serverBlocks??0)+' / '+(t.localBlocks??0),
         'Orbit coverage: '+(t.coverageEnd?new Date(t.coverageEnd).toLocaleTimeString():'unavailable')+' | Age: '+(t.orbitAgeMs??'-')+' ms',
          'Latency hint: '+(this.latencyHint??'-')+' | base: '+((this.ctx?.baseLatency??0)*1000).toFixed(1)+' ms',
@@ -125,7 +126,7 @@
       return bank;
     }
     async setupBackground(){
-      await this.ctx.audioWorklet.addModule('./background-processor.js?v=ambient-2');
+      await this.ctx.audioWorklet.addModule('./background-processor.js?v=ambient-3');
       const rate=this.ctx.sampleRate;
       // Do not render several quanta's work at once on a browser which ignores
       // renderSizeHint: the fixed 128-frame path is the safe fallback.

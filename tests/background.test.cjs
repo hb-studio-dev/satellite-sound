@@ -257,3 +257,14 @@ for(const B of [512,1664])test(B+'-frame callback keeps whole-catalog updates an
     assert.equal(report.renderCount,count);
   }finally{Date.now=original;}
 });
+
+test('audio PCM is rendered before orbit work and low slack defers only orbit work',()=>{
+  const p=createProcessor();p.running=true;p.bank=true;p.nextControl=Infinity;
+  p.voices.set('a',{});p.firstSound=0;
+  const order=[];p.renderVoice=()=>order.push('audio');
+  p.advanceOrbit=()=>order.push('orbit');
+  p.orbitBudget=1;p.renderBlock(0,0);
+  assert.deepEqual(order,['audio','orbit']);
+  p.orbitBudget=0;p.nextPass=0;p.renderBlock(128,1);
+  assert.deepEqual(order,['audio','orbit','audio']);assert.equal(p.orbitDeferrals,1);
+});

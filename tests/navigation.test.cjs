@@ -55,7 +55,7 @@ test('only visible radar frames update the volume marker',()=>{
   const animate=html.match(/function animate\(timeMs\)\{[\s\S]*?\n\}/)[0];
   const doc={hidden:false,documentElement:{dataset:{view:'landing'}}};
   const frames=[];
-  const scope={observer:null,document:doc,draw(){},updateRadarCursor(){},requestAnimationFrame(){},
+  const scope={observer:null,radarTestOff:false,document:doc,draw(){},updateRadarCursor(){},requestAnimationFrame(){},
     drawVolumeMarker:time=>frames.push(time)};
   vm.runInNewContext(animate,scope);
   scope.animate(10);

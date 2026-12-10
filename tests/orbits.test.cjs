@@ -54,18 +54,37 @@ test('invalid samples individually trigger local fallback',()=>{
   const sample=sampler([{start:START,data}],START+15000,2);
   assert.equal(sample(0),null);assert.ok(sample(1));
 });
-test('radar consumes shared positions and never propagates missing coordinates',()=>{
+test('radar spreads complete position pairs across frames and reuses samples without SGP4',()=>{
   const vm=require('node:vm'),html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
-  const code=html.slice(html.indexOf('function sampleAt(ms)'),html.indexOf('function ensureSamples(ms)'));
-  const records=[{id:'1'},{id:'2'}];
-  const data=new Float32Array(FRAMES*records.length*3).fill(4000);
-  data[3]=NaN; // Invalid sample for the second object.
+  const state=html.slice(html.indexOf('let sampleStart=null, sampleEnd=null'),html.indexOf('// Show only errors'));
+  const code=html.slice(html.indexOf('function newSample(ms,owner)'),html.indexOf('function interpolate(p,t)'));
+  const count=16926,records=Array.from({length:count},(_,i)=>({id:String(i)}));
+  const data=new Float32Array(FRAMES*count*3).fill(4000);
+  for(let j=0;j<FRAMES;j++){for(let i=0;i<count;i++)data[(j*count+i)*3]+=i+j;}
+  data[3]=NaN;
   let calls=0;
   const scope={records,orbitCache:{blocks:[{start:START,data}]},SatelliteOrbits,observer:{latitude:0,longitude:0,height:0},
-    satellite:{propagate:()=>{calls++;throw Error('SGP4 on main');}}};
-  vm.runInNewContext(code,scope);
-  assert.equal(scope.sampleAt(START+15000).positions.size,1);assert.equal(calls,0);
-  scope.orbitCache.blocks=[];assert.equal(scope.sampleAt(START+15000),null);assert.equal(calls,0);
+    SAMPLE_MS:1000,MOTION_EPSILON:1e-8,location:{search:''},URLSearchParams,performance:{now:()=>0},satellite:{propagate:()=>{calls++;throw Error('SGP4 on main');}}};
+  vm.runInNewContext(state+code,scope);
+  const read=expr=>vm.runInContext(expr,scope);
+  scope.ensureSamples(START);
+  assert.equal(read('sampleStart'),null);assert.equal(read('sampleJob.index'),2048);
+  for(let i=0;i<20;i++)scope.ensureSamples(START);
+  assert.equal(read('sampleStart.ms'),START);
+  assert.equal(read('pairs.length'),count-1);
+  assert.equal(read('preparedSample.start'),START+1000);
+  const previousEnd=read('sampleEnd'),previousStart=read('sampleStart');
+  scope.ensureSamples(START+1000);
+  assert.equal(read('sampleStart'),previousEnd);
+  assert.equal(read('sampleJob.b'),previousStart);
+  for(let i=0;i<20;i++)scope.ensureSamples(START+1000);
+  scope.ensureSamples(START+2000);
+  assert.equal(read('sampleStart.ms'),START+2000);
+  assert.equal(read('pairs[0].a.rec.id'),'0');
+  assert.equal(read('pairs[0].a.x'),SatelliteOrbits.sampler(scope.orbitCache.blocks,START+2000,count)(0).x);
+  scope.orbitCache.blocks=[];scope.ensureSamples(START+35000);
+  assert.equal(read('sampleStart.ms'),START+2000);assert.equal(calls,0);
+  scope.invalidateSamples();assert.equal(read('sampleStart'),null);assert.equal(read('sampleJob'),null);
 });
 test('short local chunks are interchangeable with server blocks and merge contiguous coverage',()=>{
   const count=2,local={start:START,span:STEP,key:'local:1',data:new Float32Array(4*count*3).fill(100)};

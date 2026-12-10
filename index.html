@@ -255,7 +255,7 @@ try{
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
   await import('./sound.js?v=entry-delay-1');
-  await import('./background-sound.js?v=ambient-2');
+  await import('./background-sound.js?v=ambient-3');
 }catch(error){
   console.error(error);
   const message='Configuration error: '+error.message;
@@ -321,8 +321,17 @@ const compass=new SatelliteCompass($('compassMode'),$('compassStatus'),{
   onFailure:reason=>permissionHelp.report('compass',reason),
   onSuccess:()=>permissionHelp.resolved('compass')
 });
-let sampleStart=null, sampleEnd=null, pairs=[];
-function invalidateSamples(){sampleStart=null;sampleEnd=null;pairs=[];}
+let sampleStart=null, sampleEnd=null, pairs=[], sampleJob=null, preparedSample=null;
+const samplePool=[],pairPool=[];
+const radarStats={sliceCount:0,totalSliceMs:0,maxSliceMs:0,completedPairs:0};
+const radarTestOff=new URLSearchParams(location.search).get('debug')==='1'&&new URLSearchParams(location.search).get('radar')==='off';
+function recycleSample(s){if(s&&!samplePool.includes(s))samplePool.push(s);}
+function recyclePairs(a){if(a&&a!==pairs&&!pairPool.includes(a))pairPool.push(a);}
+function abandonSampleJob(){
+  if(sampleJob){if(sampleJob.a!==sampleEnd)recycleSample(sampleJob.a);recycleSample(sampleJob.b);recyclePairs(sampleJob.pairs);sampleJob=null;}
+  if(preparedSample){if(preparedSample.a!==sampleEnd)recycleSample(preparedSample.a);recycleSample(preparedSample.b);recyclePairs(preparedSample.pairs);preparedSample=null;}
+}
+function invalidateSamples(){abandonSampleJob();sampleStart=null;sampleEnd=null;pairs=[];samplePool.length=0;pairPool.length=0;}
 // Show only errors that prevent a meaningful radar display.
 function showStatus(){
   const el=$('radarError');
@@ -362,9 +371,9 @@ function requestCurrentLocation(force=false){
       const next={latitude:latitude*RAD,longitude:longitude*RAD,height:Number.isFinite(altitude)?altitude/1000:0};
       locationError=false;showStatus();permissionHelp.resolved('location');
       if(observer&&observer.latitude===next.latitude&&observer.longitude===next.longitude&&observer.height===next.height)return;
-      // Recompute both prediction samples for the new location. Radar and
-      // audio share these samples, so both follow the moving observer.
-      observer=next;invalidateSamples();tick();
+      // Keep the last complete radar pair until a new one is ready. The
+      // independent audio observer update is sent normally.
+      observer=next;tick();
     },error=>fail(error),{enableHighAccuracy:true,timeout:15000,maximumAge:0});
   }catch(e){fail(e,e?.name==='SecurityError'||e?.name==='NotAllowedError'?'denied':'unavailable');}
 }
@@ -394,37 +403,66 @@ async function loadData(){
     showStatus();
   }finally{loading=false;}
 }
-// Sample positions at absolute one-second boundaries. The second sample is
-// interpolated from the same immutable predictions used by the audio worklet.
-function sampleAt(ms){
-  const positions=new Map();
-  const predicted=SatelliteOrbits.sampler(orbitCache.blocks,ms,records.length);
-  if(!predicted)return null;
-  const frame=SatelliteOrbits.observerFrame(observer);
-  for(let i=0;i<records.length;i++){try{
-    const rec=records[i],ecf=predicted(i);if(!ecf)continue;
-    const look=SatelliteOrbits.look(frame,ecf);if(!look)continue;
-    positions.set(rec.id,{rec,x:ecf.x,y:ecf.y,z:ecf.z,e:look.e,n:look.n,u:look.u,range:look.range,altitude:Math.hypot(ecf.x,ecf.y,ecf.z)-6378.137});
-  }catch{}}
-  return {ms,positions};
+// Prepare the next one-second interpolation pair during the preceding
+// second, not in a single 17k-object task at the clock boundary. Keep the
+// previous complete pair if the next one is temporarily unavailable.
+function newSample(ms,owner){
+  const slot=samplePool.pop()||{ms:0,positions:[],valid:new Uint8Array(records.length)};
+  slot.ms=ms;slot.observer=owner;return slot;
+}
+function fillSample(slot,i,rec,predicted,frame){
+  const out=slot.positions[i]||(slot.positions[i]={});
+  const ecf=predicted(i,out);
+  if(!ecf){slot.valid[i]=0;return null;}
+  const look=SatelliteOrbits.look(frame,ecf,out);
+  if(!look){slot.valid[i]=0;return null;}
+  out.rec=rec;out.altitude=Math.hypot(out.x,out.y,out.z)-6378.137;
+  slot.valid[i]=1;return out;
 }
 function ensureSamples(ms){
+  if(radarTestOff)return;
   const start=Math.floor(ms/SAMPLE_MS)*SAMPLE_MS;
-  if(sampleStart?.ms===start&&sampleEnd?.ms===start+SAMPLE_MS)return;
-  // During a missing/expired chunk keep the last valid positions, never
-  // repeat the full catalog SGP4 sweep on the main thread.
-  if(!SatelliteOrbits.covering(orbitCache.blocks,start,records.length)||
-     !SatelliteOrbits.covering(orbitCache.blocks,start+SAMPLE_MS,records.length))return;
-  const a=sampleEnd?.ms===start?sampleEnd:sampleAt(start),b=sampleAt(start+SAMPLE_MS);
-  if(!a||!b)return;
-  sampleStart=a;sampleEnd=b;
-  pairs=[];
-  for(const [id,a] of sampleStart.positions){
-    const b=sampleEnd.positions.get(id);if(!b)continue;
-    // Keep samples outside the horizon too: partially visible markers need them.
-    const de=b.e-a.e,dn=b.n-a.n,du=b.u-a.u;
-    const moving=(de*de+dn*dn+du*du)>MOTION_EPSILON;
-    pairs.push({a,b,moving});
+  if(preparedSample&&preparedSample.start<=start){
+    const ready=preparedSample;preparedSample=null;
+    const oldStart=sampleStart,oldEnd=sampleEnd,oldPairs=pairs;
+    sampleStart=ready.a;sampleEnd=ready.b;pairs=ready.pairs;
+    if(oldStart!==sampleStart&&oldStart!==sampleEnd)recycleSample(oldStart);
+    if(oldEnd!==sampleStart&&oldEnd!==sampleEnd)recycleSample(oldEnd);
+    recyclePairs(oldPairs);
+  }
+  const target=sampleStart?.ms===start&&sampleStart.observer===observer?start+SAMPLE_MS:start;
+  if(preparedSample?.start===target)return;
+  if(sampleJob&&sampleJob.start>target||preparedSample&&preparedSample.start!==target)abandonSampleJob();
+  if(!sampleJob){
+    const reuse=sampleEnd?.ms===target&&sampleEnd.observer===observer;
+    const pa=reuse?null:SatelliteOrbits.sampler(orbitCache.blocks,target,records.length);
+    const pb=SatelliteOrbits.sampler(orbitCache.blocks,target+SAMPLE_MS,records.length);
+    if((!reuse&&!pa)||!pb)return;
+    sampleJob={start:target,a:reuse?sampleEnd:newSample(target,observer),b:newSample(target+SAMPLE_MS,observer),
+      pa,pb,frame:SatelliteOrbits.observerFrame(observer),index:0,pairCount:0,pairs:pairPool.pop()||[]};
+  }
+  const job=sampleJob,begin=performance.now(),limit=Math.min(records.length,job.index+2048);
+  // Bound the work even with a coarse clock. No worklet-side SGP4 or new
+  // large arrays on each one-second boundary.
+  for(;job.index<limit;job.index++){
+    const i=job.index,rec=records[i],a=job.pa?fillSample(job.a,i,rec,job.pa,job.frame):(job.a.valid[i]?job.a.positions[i]:null);
+    const b=fillSample(job.b,i,rec,job.pb,job.frame);
+    if(a&&b){
+      const de=b.e-a.e,dn=b.n-a.n,du=b.u-a.u;
+      const pair=job.pairs[job.pairCount]||(job.pairs[job.pairCount]={});
+      pair.a=a;pair.b=b;pair.moving=de*de+dn*dn+du*du>MOTION_EPSILON;job.pairCount++;
+    }
+    if((i&31)===31&&performance.now()-begin>=2){job.index++;break;}
+  }
+  const elapsed=performance.now()-begin;radarStats.sliceCount++;radarStats.totalSliceMs+=elapsed;radarStats.maxSliceMs=Math.max(radarStats.maxSliceMs,elapsed);
+  if(job.index===records.length){radarStats.completedPairs++;job.pairs.length=job.pairCount;preparedSample=job;sampleJob=null;
+    if(job.start<=start){
+      const oldStart=sampleStart,oldEnd=sampleEnd,oldPairs=pairs;
+      sampleStart=job.a;sampleEnd=job.b;pairs=job.pairs;preparedSample=null;
+      if(oldStart!==sampleStart&&oldStart!==sampleEnd)recycleSample(oldStart);
+      if(oldEnd!==sampleStart&&oldEnd!==sampleEnd)recycleSample(oldEnd);
+      recyclePairs(oldPairs);
+    }
   }
 }
 function interpolate(p,t){
@@ -1052,8 +1090,11 @@ new ResizeObserver(draw).observe(canvas);
 // wall clock crosses a sample boundary, including after a background tab resumes.
 function animate(timeMs){
   const ms=Date.now();
-  if(observer&&window.satellite&&records.length&&sampleStart?.ms!==Math.floor(ms/SAMPLE_MS)*SAMPLE_MS)tick();
-  draw();updateRadarCursor();
+  if(observer&&window.satellite&&records.length){
+    const previous=sampleStart;ensureSamples(ms);
+    if(sampleStart!==previous){above=positionsAt(ms).sort((a,b)=>b.el-a.el);renderDetail(new Date(ms));}
+  }
+  if(!radarTestOff){draw();updateRadarCursor();}
   if(!document.hidden&&document.documentElement.dataset.view==='sky')drawVolumeMarker(timeMs);
   requestAnimationFrame(animate);
 }
@@ -1147,7 +1188,7 @@ function setupLanguagePicker(){
 }
 setupLanguagePicker();
 const sound=new (new URLSearchParams(location.search).get("engine")==="legacy"?SatelliteSound:SatelliteBackgroundSound)({
-  getRecords:()=>records,getObserver:()=>observer,getOrbitData:()=>orbitCache.blocks,getOrbitStats:()=>orbitCache.stats,
+  getRecords:()=>records,getObserver:()=>observer,getOrbitData:()=>orbitCache.blocks,getOrbitStats:()=>orbitCache.stats,getRadarStats:()=>({...radarStats,disabled:radarTestOff}),
   positions:()=> {
     const ms=Date.now();
     if(!observer||!records.length||!window.satellite)return [];
