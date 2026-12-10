@@ -41,7 +41,7 @@ function frame(records,ms){
   }
   return data;
 }
-function generate(csvFile,dest,now=Date.now(),chunks=16){
+function generate(csvFile,dest,now=Date.now(),chunks=48){
   const csv=fs.readFileSync(csvFile,'utf8').replace(/^\uFEFF/,''),records=catalog(csv);
   if(!records.length)throw Error('Empty catalog');
   const sha256=crypto.createHash('sha256').update(csv).digest('hex');

@@ -11,7 +11,7 @@
   class SatelliteBackgroundSound extends Base {
     constructor(options){
       super(options);
-      this.getOrbitData=options.getOrbitData;this.getRecords=options.getRecords;this.getObserver=options.getObserver;this.pose=options.pose??(()=>null);
+      this.getOrbitData=options.getOrbitData;this.getOrbitStats=options.getOrbitStats;this.getRecords=options.getRecords;this.getObserver=options.getObserver;this.pose=options.pose??(()=>null);
       this.lastRecords=null;this.lastOrbitData=null;this.lastObserver=null;this.sentHeading=NaN;this.hiddenStart=null;
       this.intervals=[];this.syncTimer=null;this.lastTelemetry=null;this.snapshotId=0;
       this.pendingInterval=null;
@@ -26,14 +26,19 @@
       const title=document.createElement('summary');title.textContent='AudioWorklet diagnostics';panel.append(title);
       this.debugText=document.createElement('pre');this.debugText.style.cssText='white-space:pre-wrap;margin:6px 0;';panel.append(this.debugText);
       const button=document.createElement('button');button.textContent='Copy report';
-      button.onclick=async()=>{const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,session:navigator.audioSession?.type,last:this.lastTelemetry,intervals:this.intervals},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
+      button.onclick=async()=>{const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,session:navigator.audioSession?.type,last:this.lastTelemetry,intervals:this.intervals},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
       panel.append(button);document.body.append(panel);this.renderDiagnostics();
     }
     renderDiagnostics(){
       if(!this.debugText)return;
       const t=this.lastTelemetry,i=this.intervals.at(-1);
       const lines=['Context: '+(this.ctx?.state||'not started'),'AudioSession: '+(navigator.audioSession?.type||'unavailable')];
-      if(t)lines.push('Audio: '+t.seconds.toFixed(1)+' s | Sources: '+t.events,'50ms updates: '+t.positionUpdates,'SGP4: '+t.propagations+' | Precomputed: '+(t.predictions||0)+' | Catalog: '+t.catalog,'Voices: '+t.voices+' | Sweep: '+t.passMs+' ms','DSP: '+(t.dsp==='wasm'?'WASM DSP':'JavaScript DSP'),'Voice pool: '+(t.voicePool??'-')+' | Extra voice allocations: '+(t.voiceAllocations??'-'),'Max process gap: '+t.maxGap+' ms | >500ms: '+t.gaps);
+      if(t)lines.push('Audio: '+t.seconds.toFixed(1)+' s | Sources: '+t.events,'50ms updates: '+t.positionUpdates,'SGP4: '+t.propagations+' | Precomputed: '+(t.predictions||0)+' | Catalog: '+t.catalog,'Voices: '+t.voices+' | Sweep: '+t.passMs+' ms','DSP: '+(t.dsp==='wasm'?'WASM DSP':'JavaScript DSP'),'Voice pool: '+(t.voicePool??'-')+' | Extra voice allocations: '+(t.voiceAllocations??'-'),'Max process gap: '+t.maxGap+' ms | >500ms: '+t.gaps,
+        'Render mean/max: '+(t.renderMeanMs??0).toFixed(2)+' / '+(t.renderMaxMs??0).toFixed(2)+' ms',
+        'Deadline overruns: '+(t.overBudget??0)+' / '+(t.renderCount??0)+' | Delayed callbacks: '+(t.lateGaps??0)+' ('+(t.timingClock??'-')+')',
+        'Worker SGP4: '+(t.workerPropagations??0)+' | Server/local blocks: '+(t.serverBlocks??0)+' / '+(t.localBlocks??0),
+        'Orbit coverage: '+(t.coverageEnd?new Date(t.coverageEnd).toLocaleTimeString():'unavailable')+' | Age: '+(t.orbitAgeMs??'-')+' ms',
+        'Latency hint: '+(this.latencyHint??'-')+' | base: '+((this.ctx?.baseLatency??0)*1000).toFixed(1)+' ms');
       if(i)lines.push('—— Last hidden interval ——','Hidden: '+((i.show-i.hide)/1000).toFixed(1)+' s',i.result||'Waiting for fresh worklet report…');
       this.debugText.textContent=lines.join('\n');
     }
@@ -109,7 +114,7 @@
       return bank;
     }
     async setupBackground(){
-      await this.ctx.audioWorklet.addModule('./background-processor.js?v=dsp-pool-1');
+      await this.ctx.audioWorklet.addModule('./background-processor.js?v=orbit-worker-1');
       const rate=this.ctx.sampleRate;
       const bank=rate===48000&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx);
       const node=new AudioWorkletNode(this.ctx,'satellite-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2],processorOptions:{config:CFG,assetCount:this.assets.length,dsp:new URLSearchParams(location.search).get('dsp')==='js'?'js':'auto'}});
@@ -166,7 +171,11 @@
         if(!this.ctx){
           const AC=window.AudioContext||window.webkitAudioContext;
           if(!AC)throw Error('Web Audio unavailable');
-          this.ctx=new AC({sampleRate:48000});
+          // SATELLITONE is a soundscape, not a live instrument. Android's
+          // playback hint permits the browser to choose a deeper output buffer.
+          // The hint is advisory; do not change rate, HRTF or voice precision.
+          this.latencyHint=/Android/i.test(navigator.userAgent)?'playback':'interactive';
+          this.ctx=new AC({sampleRate:48000,latencyHint:this.latencyHint});
           this.ctx.onstatechange=()=>this.renderDiagnostics();
         }
         const resumed=this.ctx.resume();await resumed;
@@ -198,7 +207,7 @@
         this.lastRecords=records;
         this.worklet.port.postMessage({type:'records-begin'});
         for(let i=0;i<records.length;i+=256){
-          this.worklet.port.postMessage({type:'records-chunk',records:records.slice(i,i+256).map(r=>({id:r.id,satrec:r.satrec,orbit:this.orbit(r)}))});
+          this.worklet.port.postMessage({type:'records-chunk',records:records.slice(i,i+256).map(r=>({id:r.id,orbit:this.orbit(r)}))});
         }
         this.worklet.port.postMessage({type:'records-end'});this.lastOrbitData=null;this.sentOrbitBlocks=null;
       }
@@ -206,8 +215,8 @@
       if(blocks&&blocks!==this.lastOrbitData){
         this.lastOrbitData=blocks;
         // Send only changes. Transfer new buffers (the radar keeps its own copy).
-        const fresh=blocks.filter(b=>!this.sentOrbitBlocks?.includes(b)).map(b=>({start:b.start,data:b.data.slice()}));
-        this.worklet.port.postMessage({type:'orbit-data',starts:blocks.map(b=>b.start),blocks:fresh},fresh.map(b=>b.data.buffer));
+        const fresh=blocks.filter(b=>!this.sentOrbitBlocks?.includes(b)).map(b=>({...b,key:window.SatelliteOrbits.key(b),data:b.data.slice()}));
+        this.worklet.port.postMessage({type:'orbit-data',keys:blocks.map(window.SatelliteOrbits.key),blocks:fresh,stats:this.getOrbitStats?.()},fresh.map(b=>b.data.buffer));
         this.sentOrbitBlocks=blocks;
       }
       if(obs&&obs!==this.lastObserver){this.lastObserver=obs;this.worklet.port.postMessage({type:'observer',observer:obs});}

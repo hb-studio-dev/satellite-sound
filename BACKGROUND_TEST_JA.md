@@ -50,3 +50,12 @@ Node.jsでのテストはAudioWorkletの処理を模擬し、実際のカタロ�
 - 音源イベント、衛星の予測座標、抽出用データ構造を再利用し、リアルタイム処理中の一時オブジェクトを削減します。PCMの読み出し・補間、再生スケジューリング、軌道計算はJavaScript側に残します。ネイティブのリバーブとマスター処理は変更しません。
 - 診断パネルの `DSP: WASM DSP`、`Voice pool`、`Extra voice allocations` で稼働状況を確認できます。`&dsp=js` はDSP全体のJavaScriptフォールバックを選択します。
 - WASMメモリ常駐のフィルター、複数音源の重なり、44.1kHz音源の補間、ゲイン・リバーブ量の変化をJavaScript版とビット単位で照合します。実機での音飛び改善度は別途確認してください。
+
+### 軌道予測WorkerとAndroidの音声遅延（更新）
+
+- SGP4を実行するのはサーバーまたは専用Workerのみです。描画とAudioWorkletは同じ地球固定座標の予測ブロックを利用します。音声側の `propagations` は常に0で、Workerの計算回数は `workerPropagations` として別に記録されます。
+- サーバーの予測期間は24時間。端末では現在から約1.5〜2時間分を先読みします。期限切れ・取得失敗時にはWorkerが同じ60秒サンプリング・三次補間形式で直近の短いブロックを生成し、その後約1時間先まで順次補充します。新しいCSVが届いた場合は古いカタログのブロックを破棄します。
+- バックグラウンドではAudioWorkletは保持済みのブロックから自律して位置更新・音生成します。OSがWorkerやページを停止して予測の範囲を超えた場合は、音声を止めたりSGP4を音声スレッドで再実行したりせず最後の位置を保持します。復帰後に新しいブロックで更新を再開します。ブラウザによる無期限のバックグラウンド動作は保証できません。
+- AndroidではAudioContextの `latencyHint: 'playback'` を使用します。実際のバッファはブラウザが決めるため、`baseLatency` / `outputLatency` を確認してください。サンプリングレート、HRTF、FFT、音源数は変更しません。
+- `?view=sky&debug=1` で `renderMeanMs`, `renderMaxMs`, `overBudget`, `renderCount`, `lateGaps` を表示します。処理期限はコールバックの実フレーム数 / sampleRate から算出します。`timingClock` が Date.now の場合は時計の分解能に注意してください。これらはWorklet側の処理時間と間隔であり、OSの実際のunderrun回数ではありません。リバーブなど別ノードの処理時間も含まれません。
+- LINE内ブラウザとChromeで、同じ場所・設定で再生してCopy reportを比較してください。

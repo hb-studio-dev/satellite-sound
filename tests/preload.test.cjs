@@ -20,7 +20,7 @@ function mock(){
   }
   const window={SatelliteSound:Base,SatelliteSoundConfig:{irPath:'ir.flac'},
     SatelliteDSP:{FFT:class{run(){}},AZ_STEP:360,R_STEPS:1,fftSize:()=>4},
-    SatelliteSoundMath:{makeHrtf:()=>({getChannelData:()=>new Float32Array([1])})},
+    SatelliteOrbits:{key:b=>b.key??'server:'+b.start},SatelliteSoundMath:{makeHrtf:()=>({getChannelData:()=>new Float32Array([1])})},
     OfflineAudioContext:Offline,AudioContext:class{constructor(){realtime++;}}};
   class Worklet{
     constructor(){
@@ -93,4 +93,22 @@ test('background controls transmit changing pose and explicit null when Telescop
   assert.deepEqual(messages[1].pose.forward,[0,0,-1]);
   assert.deepEqual(messages[2].pose.forward,[0,1,0]);
   assert.equal(messages[3].pose,null);
+});
+
+test('hidden worker publications transfer only fresh shared prediction buffers',async()=>{
+  const {sound,messages}=mock();
+  await sound.preloadPromise;
+  sound.worklet={port:{postMessage:(m,buffers=[])=>messages.push(structuredClone(m,{transfer:buffers}))}};
+  sound.getRecords=()=>records;sound.getObserver=()=>null;sound.heading=()=>0;sound.displayFov=()=>40;
+  sound.orbit=()=> 'leo';
+  const records=[{id:'1',satrec:{expensive:true}}],first={start:1,key:'local:1',span:60000,data:new Float32Array(12)};
+  const second={start:60001,key:'local:2',span:60000,data:new Float32Array(12)};
+  let blocks=[first];sound.getOrbitData=()=>blocks;sound.getOrbitStats=()=>({workerPropagations:4});
+  sound.sync(true);
+  assert.deepEqual(messages.find(m=>m.type==='records-chunk').records,[{id:'1',orbit:'leo'}]);
+  const sent=messages.find(m=>m.type==='orbit-data');assert.equal(sent.keys[0],'local:1');assert.equal(sent.blocks[0].span,60000);
+  assert.equal(first.data.byteLength,48);
+  blocks=[first,second];sound.sync(true);
+  const update=messages.filter(m=>m.type==='orbit-data').at(-1);
+  assert.deepEqual(update.keys,['local:1','local:2']);assert.equal(update.blocks.length,1);assert.equal(update.blocks[0].key,'local:2');
 });

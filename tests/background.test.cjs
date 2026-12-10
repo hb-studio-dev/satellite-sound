@@ -47,17 +47,21 @@ test('FFT round trip and actual satellite library',()=>{
   fft.run(r,im);fft.run(r,im,true);for(let i=0;i<n;i++)assert.ok(Math.abs(r[i]-original[i])<1e-5);
   assert.equal(typeof satellite.propagate,'function');
 });
-test('autonomous real catalog propagation, new sources and stereo output while hidden',()=>{
+test('autonomous real catalog interpolation, new sources and stereo output while hidden',()=>{
   const p=createProcessor();setup(p);
   const records=catalog();assert.ok(records.length>16000);
   send(p,{type:'records-begin'});
   for(let i=0;i<records.length;i+=256)send(p,{type:'records-chunk',records:records.slice(i,i+256)});
   send(p,{type:'records-end'});send(p,{type:'visibility',visible:false});
   const old=Date.now,epoch=Date.parse('2026-12-07T00:00:00Z');
+  const {frame}=require('../generate_orbits.cjs'),{STEP,FRAMES}=SatelliteOrbits;
+  const data=new Float32Array(FRAMES*records.length*3);
+  for(let j=0;j<FRAMES;j++)data.set(frame(records,epoch+(j-1)*STEP),j*records.length*3);
+  send(p,{type:'orbit-data',starts:[epoch],blocks:[{start:epoch,data}]});
   let peak=0,maxMs=0;const out=[[new Float32Array(128),new Float32Array(128)],[new Float32Array(128),new Float32Array(128)]];
   try{Date.now=()=>epoch+p.frames/sampleRate*1000;send(p,{type:'start'});
     for(let i=0;i<3750;i++){const start=performance.now();assert.equal(p.process([],out),true);maxMs=Math.max(maxMs,performance.now()-start);for(const a of out)for(const ch of a)for(const v of ch){assert.ok(Number.isFinite(v));peak=Math.max(peak,Math.abs(v));}}
-    assert.ok(p.propagations>records.length*5);assert.ok(p.events>0);assert.ok(peak>0);assert.ok(p.positionUpdates>=190);
+    assert.equal(p.propagations,0);assert.ok(p.predictions>records.length*5);assert.ok(p.events>0);assert.ok(peak>0);assert.ok(p.positionUpdates>=190);
     assert.equal(p.messages.filter(m=>m.type==='telemetry').length,0);
     send(p,{type:'snapshot',id:7});const report=p.messages.at(-1);assert.equal(report.id,7);assert.equal(report.seconds,10);assert.ok(report.events>0);
     send(p,{type:'stop'});p.process([],out);assert.ok(out.flat().every(a=>a.every(x=>x===0)));
@@ -153,7 +157,7 @@ test('Telescope Mode moves the virtual observer, retains fixed audio FOV and res
   assert.deepEqual([...p.voices.keys()],['up']);assert.equal(p.virtualFrame,null);
 });
 
-test('cached ECF coordinates avoid SGP4 while hidden and expired data falls back seamlessly',()=>{
+test('cached ECF coordinates survive expiry without any SGP4 on the audio thread',()=>{
   const p=createProcessor();setup(p);
   const records=catalog().slice(0,50),{CHUNK,FRAMES}=SatelliteOrbits;
   const start=Date.parse('2026-12-08T00:00:00Z');
@@ -164,7 +168,10 @@ test('cached ECF coordinates avoid SGP4 while hidden and expired data falls back
   send(p,{type:'orbit-data',starts:[start],blocks:[{start,data}]});
   send(p,{type:'visibility',visible:false});
   do{p.advanceOrbit(start);}while(p.pass);assert.equal(p.predictions,records.length);assert.equal(p.propagations,0);
-  do{p.advanceOrbit(start+CHUNK+1000);}while(p.pass);assert.ok(p.propagations>0);
+  const previous=p.records[0].next;
+  do{p.advanceOrbit(start+CHUNK+1000);}while(p.pass);assert.equal(p.propagations,0);
+  assert.equal(p.records[0].next,previous);assert.ok(p.records[0].next);
+  send(p,{type:'snapshot',id:10});assert.equal(p.messages.at(-1).propagations,0);
   send(p,{type:'records-begin'});send(p,{type:'records-chunk',records});send(p,{type:'records-end'});
   assert.equal(p.orbitBlocks.length,0);
 });
@@ -204,4 +211,19 @@ test('voice storage is reused across retire/re-entry and stop without retaining 
   assert.equal(fresh,old);assert.equal(fresh.history,history);assert.equal(fresh.filter,filter);assert.equal(fresh.target,target);
   assert.equal(fresh.sources.length,0);assert.ok(fresh.history.every(x=>x===0));assert.equal(fresh.g,0);assert.equal(fresh.w,0);
   assert.equal(p.voiceAllocations,0);send(p,{type:'stop'});assert.equal(p.voicePool.length,172);
+});
+
+test('render deadline and delayed-callback telemetry count short stalls',()=>{
+  const p=createProcessor();setup(p);
+  p.advanceOrbit=()=>{};p.control=()=>{};
+  send(p,{type:'start'});
+  const out=[[new Float32Array(128),new Float32Array(128)],[new Float32Array(128),new Float32Array(128)]];
+  const original=p.renderBlock.bind(p);
+  p.renderBlock=(...args)=>{original(...args);const until=performance.now()+5;while(performance.now()<until){}};
+  p.process([],out);
+  p.lastWall=Date.now()-100;p.process([],out);
+  send(p,{type:'snapshot',id:222});const report=p.messages.at(-1);
+  assert.equal(report.renderCount,2);assert.ok(report.overBudget>=2);assert.ok(report.renderMaxMs>=5);
+  assert.ok(report.lateGaps>=1);assert.ok(report.maxGap>=90);
+  assert.equal(report.gaps,0);
 });

@@ -231,7 +231,7 @@ Observer coordinates are not sent to the orbital data provider.
 <script src="./background-telescope-math.js?v=3"></script>
 <script src="./compass.js?v=telescope-6"></script>
 <script src="./background-dsp.js?v=remap-2"></script>
-<script src="./background-orbits.js?v=2"></script>
+<script src="./background-orbits.js?v=worker-1"></script>
 <dialog id="satLightbox" aria-label="Satellite image">
 <button id="closeSatLightbox" type="button" aria-label="閉じる" autofocus>×</button>
 <figure><img id="satLightboxImage" alt="" referrerpolicy="no-referrer"><figcaption id="satLightboxCaption"></figcaption></figure>
@@ -255,7 +255,7 @@ try{
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
   await import('./sound.js?v=entry-delay-1');
-  await import('./background-sound.js?v=dsp-pool-1');
+  await import('./background-sound.js?v=orbit-worker-1');
 }catch(error){
   console.error(error);
   const message='Configuration error: '+error.message;
@@ -307,7 +307,7 @@ const DEG=180/Math.PI, RAD=Math.PI/180;
 let records=[], above=[], selected=null, observer=null, locationError=false, sourceLabel='', sourceFile='', fetchedAt=0, loading=false, lastError=null, cache=null, drawn=[];
 const canvas=$('radar'),ctx=canvas.getContext('2d');
 const SAMPLE_MS=1000;
-const orbitCache=new SatelliteOrbits.Cache({base:/\/previews\/pr-\d+\//.test(location.pathname)?'../../orbit-data/':'./orbit-data/'});
+const orbitCache=new SatelliteOrbits.WorkerCache({base:/\/previews\/pr-\d+\//.test(location.pathname)?'../../orbit-data/':'./orbit-data/',onUpdate:()=>{if(!sampleStart&&!document.hidden)tick();if(sound.active)sound.sync?.(document.hidden);}});
 const MOTION_EPSILON = 1e-8;
 const fov=SatelliteSoundConfig.displayFov;
 const permissionHelp=new SatellitePermissionHelp({
@@ -370,7 +370,7 @@ function requestCurrentLocation(force=false){
 }
 // Quoted fields, embedded commas, CRLF and BOM are supported.
 function parseCSV(text){let rows=[],row=[],field='',quoted=false; text=text.replace(/^\uFEFF/,'');for(let i=0;i<text.length;i++){const c=text[i];if(quoted){if(c==='"'&&text[i+1]==='"'){field+='"';i++;}else if(c==='"'){quoted=false;}else field+=c;}else if(c==='"'&&field===''){quoted=true;}else if(c===','){row.push(field);field='';}else if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(field);if(row.some(Boolean))rows.push(row);row=[];field='';}else field+=c;}if(quoted)throw Error('csvQuotes');if(field||row.length){row.push(field);rows.push(row);}const header=rows.shift()?.map(x=>x.trim())||[];const required=['OBJECT_NAME','EPOCH','NORAD_CAT_ID','MEAN_MOTION','ECCENTRICITY','INCLINATION','RA_OF_ASC_NODE','ARG_OF_PERICENTER','MEAN_ANOMALY','BSTAR','MEAN_MOTION_DOT','MEAN_MOTION_DDOT'];if(!required.every(x=>header.includes(x)))throw Error('csvFormat');return rows.filter(r=>r.length===header.length).map(r=>Object.fromEntries(header.map((k,i)=>[k,r[i]])));}
-function setData(csv,label,time,fileName=''){const next=[];for(const row of parseCSV(csv)){try{const omm={...row};for(const k of ['MEAN_MOTION','ECCENTRICITY','INCLINATION','RA_OF_ASC_NODE','ARG_OF_PERICENTER','MEAN_ANOMALY','EPHEMERIS_TYPE','NORAD_CAT_ID','ELEMENT_SET_NO','REV_AT_EPOCH','BSTAR','MEAN_MOTION_DOT','MEAN_MOTION_DDOT']){if(k in omm)omm[k]=Number(omm[k]);}if(!Number.isFinite(omm.NORAD_CAT_ID)||omm.NORAD_CAT_ID<=0||!Number.isFinite(omm.MEAN_MOTION)||omm.MEAN_MOTION<=0)continue;const satrec=satellite.json2satrec(omm);if(!satrec||satrec.error)continue;next.push({id:String(omm.NORAD_CAT_ID),name:omm.OBJECT_NAME,satrec,epoch:omm.EPOCH,meanMotion:omm.MEAN_MOTION,ecc:omm.ECCENTRICITY,inclination:omm.INCLINATION,cospar:omm.OBJECT_ID||''});}catch(e){/* skip invalid elements */}}if(!next.length)throw Error('noValid');records=next;orbitCache.setCatalog(csv,records);invalidateSamples();sourceLabel=label;sourceFile=fileName;fetchedAt=time;lastError=null;showStatus();tick()}
+function setData(csv,label,time,fileName=''){if(orbitCache.csv===csv&&records.length){sourceLabel=label;sourceFile=fileName;fetchedAt=time;lastError=null;showStatus();orbitCache.refresh();return;}const next=[];for(const row of parseCSV(csv)){try{const omm={...row};for(const k of ['MEAN_MOTION','ECCENTRICITY','INCLINATION','RA_OF_ASC_NODE','ARG_OF_PERICENTER','MEAN_ANOMALY','EPHEMERIS_TYPE','NORAD_CAT_ID','ELEMENT_SET_NO','REV_AT_EPOCH','BSTAR','MEAN_MOTION_DOT','MEAN_MOTION_DDOT']){if(k in omm)omm[k]=Number(omm[k]);}if(!Number.isFinite(omm.NORAD_CAT_ID)||omm.NORAD_CAT_ID<=0||!Number.isFinite(omm.MEAN_MOTION)||omm.MEAN_MOTION<=0)continue;const satrec=satellite.json2satrec(omm);if(!satrec||satrec.error)continue;next.push({id:String(omm.NORAD_CAT_ID),name:omm.OBJECT_NAME,satrec,epoch:omm.EPOCH,meanMotion:omm.MEAN_MOTION,ecc:omm.ECCENTRICITY,inclination:omm.INCLINATION,cospar:omm.OBJECT_ID||''});}catch(e){/* skip invalid elements */}}if(!next.length)throw Error('noValid');records=next;orbitCache.setCatalog(csv,records);invalidateSamples();sourceLabel=label;sourceFile=fileName;fetchedAt=time;lastError=null;showStatus();tick()}
 function db(){return new Promise((resolve,reject)=>{const request=indexedDB.open(KEY,1);request.onupgradeneeded=()=>request.result.createObjectStore('cache');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});}
 async function store(mode,key,value){const d=await db();return new Promise((resolve,reject)=>{const tx=d.transaction('cache',mode);const s=tx.objectStore('cache');const r=mode==='readonly'?s.get(key):s.put(value,key);tx.oncomplete=()=>{d.close();resolve(r.result)};tx.onerror=()=>{d.close();reject(tx.error)};tx.onabort=()=>{d.close();reject(tx.error)}})}
 // Read the shared file on our own server, never query CelesTrak from the browser.
@@ -395,30 +395,29 @@ async function loadData(){
   }finally{loading=false;}
 }
 // Sample positions at absolute one-second boundaries. The second sample is
-// interpolated from shared predictions when available; otherwise calculated locally.
+// interpolated from the same immutable predictions used by the audio worklet.
 function sampleAt(ms){
-  const now=new Date(ms),gmst=satellite.gstime(now),positions=new Map();
+  const positions=new Map();
   const predicted=SatelliteOrbits.sampler(orbitCache.blocks,ms,records.length);
+  if(!predicted)return null;
+  const frame=SatelliteOrbits.observerFrame(observer);
   for(let i=0;i<records.length;i++){try{
-    const rec=records[i];let ecf=predicted?.(i);
-    if(!ecf){
-      const p=satellite.propagate(rec.satrec,now);
-      if(!p?.position||typeof p.position!=='object')continue;
-      ecf=satellite.eciToEcf(p.position,gmst);
-    }
-    const look=satellite.ecfToLookAngles(observer,ecf);
-    if(![look.elevation,look.azimuth,look.rangeSat].every(Number.isFinite))continue;
-    // Local east/north/up unit vector: avoids azimuth wrap and zenith singularity.
-    const h=Math.cos(look.elevation);
-    positions.set(rec.id,{rec,x:ecf.x,y:ecf.y,z:ecf.z,e:h*Math.sin(look.azimuth),n:h*Math.cos(look.azimuth),u:Math.sin(look.elevation),range:look.rangeSat,altitude:Math.hypot(ecf.x,ecf.y,ecf.z)-6378.137});
+    const rec=records[i],ecf=predicted(i);if(!ecf)continue;
+    const look=SatelliteOrbits.look(frame,ecf);if(!look)continue;
+    positions.set(rec.id,{rec,x:ecf.x,y:ecf.y,z:ecf.z,e:look.e,n:look.n,u:look.u,range:look.range,altitude:Math.hypot(ecf.x,ecf.y,ecf.z)-6378.137});
   }catch{}}
   return {ms,positions};
 }
 function ensureSamples(ms){
   const start=Math.floor(ms/SAMPLE_MS)*SAMPLE_MS;
   if(sampleStart?.ms===start&&sampleEnd?.ms===start+SAMPLE_MS)return;
-  sampleStart=sampleEnd?.ms===start?sampleEnd:sampleAt(start);
-  sampleEnd=sampleAt(start+SAMPLE_MS);
+  // During a missing/expired chunk keep the last valid positions, never
+  // repeat the full catalog SGP4 sweep on the main thread.
+  if(!SatelliteOrbits.covering(orbitCache.blocks,start,records.length)||
+     !SatelliteOrbits.covering(orbitCache.blocks,start+SAMPLE_MS,records.length))return;
+  const a=sampleEnd?.ms===start?sampleEnd:sampleAt(start),b=sampleAt(start+SAMPLE_MS);
+  if(!a||!b)return;
+  sampleStart=a;sampleEnd=b;
   pairs=[];
   for(const [id,a] of sampleStart.positions){
     const b=sampleEnd.positions.get(id);if(!b)continue;
@@ -978,7 +977,7 @@ function updateDetailMetadata(s,nodes){
 function renderDetail(now){
  if(!selected)return;
  // Detail tracking is independent of the radar field of view.
- const current=records.find(rec=>rec.id===selected);
+ const index=records.findIndex(rec=>rec.id===selected),current=records[index];
  if(current)selectedRecord=current;
  const s=selectedRecord;if(!s)return;
  const key=s.id+'|'+language;if(detailKey!==key||!detailNodes){detailKey=key;detailNodes=createDetail(s);}
@@ -991,12 +990,11 @@ function renderDetail(now){
  if(!current||!observer){unavailable();return;}
  let geo,look;
  try{
-   const pos=satellite.propagate(s.satrec,now);
-   if(!pos?.position||typeof pos.position!=='object'){unavailable();return;}
-   const gmst=satellite.gstime(now);
-   geo=satellite.eciToGeodetic(pos.position,gmst);
+   const ecf=SatelliteOrbits.sampler(orbitCache.blocks,now.getTime(),records.length)?.(index);
+   if(!ecf){unavailable();return;}
+   geo=satellite.eciToGeodetic(ecf,0);
    const view=SatelliteTelescope.virtualFrame(compass.pose(),observer);
-   look=satellite.ecfToLookAngles(view?.observer??observer,satellite.eciToEcf(pos.position,gmst));
+   look=satellite.ecfToLookAngles(view?.observer??observer,ecf);
    if(![geo.height,geo.latitude,geo.longitude,look.rangeSat,look.azimuth,look.elevation].every(Number.isFinite)){unavailable();return;}
  }catch{unavailable();return;}
  const az=(look.azimuth*DEG+360)%360,el=look.elevation*DEG;
@@ -1149,7 +1147,7 @@ function setupLanguagePicker(){
 }
 setupLanguagePicker();
 const sound=new (new URLSearchParams(location.search).get("engine")==="legacy"?SatelliteSound:SatelliteBackgroundSound)({
-  getRecords:()=>records,getObserver:()=>observer,getOrbitData:()=>orbitCache.blocks,
+  getRecords:()=>records,getObserver:()=>observer,getOrbitData:()=>orbitCache.blocks,getOrbitStats:()=>orbitCache.stats,
   positions:()=> {
     const ms=Date.now();
     if(!observer||!records.length||!window.satellite)return [];
