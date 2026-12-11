@@ -255,7 +255,7 @@ try{
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
   await import('./sound.js?v=entry-delay-1');
-  await import('./background-sound.js?v=dsp-pool-1');
+  await import('./background-sound.js?v=pcm-stream-1');
 }catch(error){
   console.error(error);
   const message='Configuration error: '+error.message;
