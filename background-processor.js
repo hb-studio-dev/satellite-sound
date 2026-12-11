@@ -5,6 +5,7 @@ import './background-wasm-fft.js?v=2';
 import './sound-config.js?v=config-4';
 import './background-telescope-math.js?v=3';
 import './background-orbits.js?v=2';
+import './background-pcm-stream.js?v=1';
 const sat=globalThis.satellite;
 const {FFT,BLOCK:B,AZ_STEP,R_STEPS,fftSize,remapAssignments}=globalThis.SatelliteDSP;
 const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
@@ -21,7 +22,7 @@ class Voice{
   }
   reset(s,kind,asset,now,delay){
     this.id=s.id;this.kind=kind;this.asset=asset;this.next=now+Math.round(delay*sampleRate);
-    this.sources.length=0;this.firstPending=true;this.g=0;this.w=0;this.goal=0;this.wet=0;
+    this.sources.length=0;this.streamGain=1;this.streamLast=0;this.streamStalled=false;this.firstPending=true;this.g=0;this.w=0;this.goal=0;this.wet=0;
     this.history.fill(0);this.filter.fill(0);this.target.fill(0);
     this.filterMoving=true;this.lastAz=NaN;this.lastR=NaN;this.lastFilter=-Infinity;this.meter=0;this.tailBlocks=0;this.retired=false;this.retireAt=Infinity;
     return this;
@@ -50,8 +51,10 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     this.orbitBlocks=[];this.predictions=0;this.index=0;this.pass=null;this.nextPass=0;this.running=false;this.frames=0;this.positionUpdates=0;this.propagations=0;this.events=0;this.maxGap=0;this.gaps=0;this.lastWall=0;this.lastReport=0;this.lastMeter=0;this.nextControl=0;this.firstSound=null;this.visible=true;this.blockAt=0;this.dryL=new Float32Array(B);this.dryR=new Float32Array(B);this.wetL=new Float32Array(B);this.wetR=new Float32Array(B);this.gain=new Float32Array(B);this.wets=new Float32Array(B);this.alpha=1-Math.exp(-1/(sampleRate*SMOOTH));this.epoch=0;this.remap=null;
     if(this.wasm)for(const key of ['dryL','dryR','wetL','wetR','gain','wets'])this[key]=this.wasm[key];
     this.port.onmessage=({data:m})=>{try{
-      if(m.type==='assets-begin'){this.assets={long:[],short:[]};this.bank=m.bank;}
-      else if(m.type==='asset'){this.assets[m.kind].push(m.asset);}
+      if(m.type==='assets-begin'){this.assets={long:[],short:[]};this.bank=m.bank;
+        if(m.streamPort)this.stream=new SatellitePCMStream.PCMStream(m.streamPort,sampleRate);
+      }
+      else if(m.type==='asset'){if(this.stream)this.stream.add(m.asset);this.assets[m.kind].push(m.asset);}
       else if(m.type==='assets-end'){this.prepareVoicePool();this.port.postMessage({type:'ready'});}
       else if(m.type==='records-begin'){this.incoming=[];}
       else if(m.type==='records-chunk'){for(const rec of m.records)this.incoming.push({rec,prev:null,next:null,pointA:sampleStorage(),pointB:sampleStorage(),projected:projectedStorage()});}
@@ -92,7 +95,7 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
   clearVoices(){
     for(const v of this.voices.values())this.releaseVoice(v);
     for(const v of this.retiring)this.releaseVoice(v);
-    this.voices.clear();this.retiring.length=0;
+    this.voices.clear();this.retiring.length=0;this.stream?.clear(this.frames);
   }
   beginRemap(){
     if(!this.running){this.port.postMessage({type:'remap-done'});return;}
@@ -106,14 +109,14 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     for(const v of voices){
       const asset=assignments.get(v.id);
       if(!asset||asset.url===v.asset.url)continue;
-      v.asset=asset;v.sources.length=0;v.history.fill(0);v.tailBlocks=0;
+      v.asset=asset;v.streamGain=1;v.streamLast=0;v.streamStalled=false;v.sources.length=0;v.history.fill(0);v.tailBlocks=0;
       v.next=v.firstPending?Math.max(v.next,base):base; // Reuse the positioned voice and its HRTF, not the previous sources.
     }
     for(const v of this.retiring)this.releaseVoice(v);
     this.retiring.length=0;this.blocked.clear();
   }
   report(id){
-    this.port.postMessage({type:'telemetry',id,wall:Date.now(),seconds:this.frames/sampleRate,events:this.events,positionUpdates:this.positionUpdates,propagations:this.propagations,predictions:this.predictions,dsp:this.wasm?'wasm':'js',voiceAllocations:this.voiceAllocations,voicePool:this.voicePool.length,maxGap:this.maxGap,gaps:this.gaps,voices:this.voices.size,meters:Array.from(this.voices,([id,v])=>[id,v.meter]),catalog:this.records.length,passMs:this.lastPassMs||0});
+    this.port.postMessage({type:'telemetry',id,wall:Date.now(),seconds:this.frames/sampleRate,events:this.events,positionUpdates:this.positionUpdates,propagations:this.propagations,predictions:this.predictions,dsp:this.wasm?'wasm':'js',voiceAllocations:this.voiceAllocations,voicePool:this.voicePool.length,maxGap:this.maxGap,gaps:this.gaps,voices:this.voices.size,meters:Array.from(this.voices,([id,v])=>[id,v.meter]),catalog:this.records.length,passMs:this.lastPassMs||0,pcm:this.stream?.stats()??{mode:'memory',pcmBytes:this.assets.long.reduce((n,a)=>n+a.pcm.byteLength,0)+this.assets.short.reduce((n,a)=>n+a.pcm.byteLength,0)}});
   }
   // Predict positions in small batches, one next sample per satellite per sweep.
   advanceOrbit(now){
@@ -208,7 +211,7 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     for(let i=0;i<Math.min(2,changes.length);i++){const v=changes[i];this.setFilter(v,v.az,v.r);}
   }
   renderVoice(v,base){
-    const n=this.n,h=v.history,asset=v.asset.pcm,len=asset.length,step=v.asset.rate/sampleRate;
+    const n=this.n,h=v.history,asset=v.asset.pcm,streamed=Boolean(this.stream),len=streamed?v.asset.length:asset.length,step=v.asset.rate/sampleRate;
     h.copyWithin(0,B);let power=0,nonzero=false;
     const fadeFrames=Math.min(FADE*sampleRate,len/step/4);
     for(let i=0;i<B;i++){
@@ -218,7 +221,7 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
         if(this.firstSound===null||f<this.firstSound)this.firstSound=f;
         const d=len/step;v.next=f+Math.max(1,Math.round(v.kind==='long'?d*random(this.cfg.longRepeatMin,this.cfg.longRepeatMax):d+random(this.cfg.shortGapMin,this.cfg.shortGapMax)*sampleRate));
       }
-      let x=0;
+      let x=0,missing=false;
       for(let j=v.sources.length-1;j>=0;j--){
         const age=f-v.sources[j],pos=age*step;if(pos>=len){
           // Preserve accumulation order, without splice's result array.
@@ -227,7 +230,24 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
         }
         if(age<0)continue;const k=Math.floor(pos),t=pos-k;
         const env=clamp(Math.min(age,(len-pos)/step)/Math.max(1,fadeFrames));
-        x+=(asset[k]*(1-t)+(asset[k+1]||0)*t)*env;
+        if(streamed){
+          const a=SatellitePCMStream.sample(v.asset,k),b=t===0?0:SatellitePCMStream.sample(v.asset,k+1);
+          if(Number.isNaN(a)||Number.isNaN(b)){missing=true;continue;}
+          x+=(a*(1-t)+b*t)*env;
+        }else x+=(asset[k]*(1-t)+(asset[k+1]||0)*t)*env;
+      }
+      if(streamed){
+        // A storage interruption must not generate an abrupt step. Ramp
+        // the last actual sample to silence, then back in on recovery.
+        if(missing){
+          this.stream.missingFrames++;
+          if(!v.streamStalled){v.streamStalled=true;v.streamGain=1;}
+          x=v.streamLast*v.streamGain;v.streamGain=Math.max(0,v.streamGain-1/128);
+        }else{
+          if(v.streamStalled){v.streamStalled=false;v.streamGain=0;}
+          if(v.streamGain<1){x*=v.streamGain;v.streamGain=Math.min(1,v.streamGain+1/128);}
+          v.streamLast=x;
+        }
       }
       h[n-B+i]=x;if(x!==0)nonzero=true;
       if(this.wasm)this.wasm.mono[i]=x;
@@ -274,9 +294,9 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     this.dryL.fill(0);this.dryR.fill(0);this.wetL.fill(0);this.wetR.fill(0);
     if(!this.running||!this.bank)return;
     this.advanceOrbit(now);
-    if(this.frames>=this.nextControl){this.control(now);this.nextControl+=Math.round(sampleRate*UPDATE);}
+    if(this.frames>=this.nextControl){this.control(now);this.stream?.update(this.voices.values(),this.retiring,this.frames);this.nextControl+=Math.round(sampleRate*UPDATE);}
     const remap=this.remap;
-    if(remap&&base>=remap.change&&!remap.applied){this.applyRemap(base);remap.applied=true;}
+    if(remap&&base>=remap.change&&!remap.applied){this.applyRemap(base);this.stream?.refresh(this.voices.values(),this.retiring,this.frames);remap.applied=true;}
     if(remap&&base>=remap.end){this.remap=null;this.port.postMessage({type:'remap-done'});}
     for(const v of this.voices.values())this.renderVoice(v,base);
     for(let j=this.retiring.length-1;j>=0;j--){const v=this.retiring[j];if(base>=v.retireAt){this.releaseVoice(v);for(let k=j+1;k<this.retiring.length;k++)this.retiring[k-1]=this.retiring[k];this.retiring.length--;continue;}this.renderVoice(v,base);}

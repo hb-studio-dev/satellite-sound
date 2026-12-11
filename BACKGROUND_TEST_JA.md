@@ -50,3 +50,36 @@ Node.jsでのテストはAudioWorkletの処理を模擬し、実際のカタロ�
 - 音源イベント、衛星の予測座標、抽出用データ構造を再利用し、リアルタイム処理中の一時オブジェクトを削減します。PCMの読み出し・補間、再生スケジューリング、軌道計算はJavaScript側に残します。ネイティブのリバーブとマスター処理は変更しません。
 - 診断パネルの `DSP: WASM DSP`、`Voice pool`、`Extra voice allocations` で稼働状況を確認できます。`&dsp=js` はDSP全体のJavaScriptフォールバックを選択します。
 - WASMメモリ常駐のフィルター、複数音源の重なり、44.1kHz音源の補間、ゲイン・リバーブ量の変化をJavaScript版とビット単位で照合します。実機での音飛び改善度は別途確認してください。
+
+## PCMストリーミング比較（独立PR、全OS共通）
+
+通常の音声エンジンのHRTF、128サンプルDSP、IR・ConvolverNode、軌道計算、音量と衛星表示の連動はmainと同じです。
+`?view=sky&debug=1` はPCMストリーミング、`?view=sky&debug=1&pcm=memory` は従来の全音源RAM展開方式です。明示的な旧来の `engine=legacy` モードは変更していません。
+
+初回のみ、48kHz mono Float32 PCMに1ファイルずつデコードし、1秒単位でIndexedDBに保存します。
+全音源の冒頭1秒（短い音源は全長）をメモリに確保し、稼働中の再生位置ごとに4秒先と0.25秒後方を保持します。
+終了・退場・Remap・停止で不要なチャンクは順次解放します。重複再生の複数の再生位置にも対応します。
+音源更新時にはSHA-256の変化で別キャッシュにします。古い同一サイトパスの音源は7日経過後の起動時に整理します。
+信頼されたmainの旧プレビュー生成器がまだハッシュのサイドカーを出力しない場合、FLACを取得して内容をハッシュします（キャッシュヒット時は再デコード不要）。
+IndexedDBやWorker初期化が不可の場合は従来のメモリ方式にフォールバックし、診断に理由を表示します。
+
+### 確認項目
+- 初回のキャッシュ保存、再訪時のキャッシュヒット、音源差し替え
+- Sound Mode、Compass Mode、Telescope Modeで連続再生・Remap・停止再開
+- 音源の区間境界でクリックがないこと、音と衛星表示の同期
+- iOS、macOS、Androidのフォアグラウンドと画面ロック/バックグラウンド再生
+- レポートの `pcmMode`、`pcmCache`、`last.pcm.pcmBytes`、`peakPcmBytes`、`missingSourceFrames`、`readErrors`
+
+AudioWorkletはストレージを直接読み込めないため、専用WorkerとMessagePortで通信します。
+OS/ブラウザがバックグラウンドWorkerを停止した場合、先読み分を消費後に音源が欠落し得ます（カウントし、フェード処理で急峻な波形変化を抑えます）。
+RAM方式と比較し、実機で同じバックグラウンド継続性が得られるかを確認してください。
+`pcmBytes` はWorklet内に保持しているPCMのバイト数で、ブラウザ全体の実測メモリではありません。
+CPU、OSの音声出力、ストレージ内部使用量は別の指標です。
+
+### 自動テスト
+```sh
+node --test tests/pcm-stream.test.cjs
+python -m unittest discover -s tests -p 'test_pcm_manifest.py'
+SATELLITONE_CHROMIUM=/path/to/chromium node --test tests/pcm-browser.test.cjs
+```
+最後のテストはPlaywrightとChromiumを用意した環境で実行します。
