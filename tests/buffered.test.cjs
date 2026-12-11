@@ -25,11 +25,11 @@ test('mono and four-channel reverb route stereo inputs without truncating channe
     const expected=impulses.length===1?[1,2]:[7,10];assert.ok(Math.abs(out[0][0]-expected[0])<1e-6);assert.ok(Math.abs(out[1][0]-expected[1])<1e-6);
   }
 });
-function player(chunk,capacity,prefill,rate=48000){
+function player(chunk,capacity,prefill,rate=48000,motion=false){
   let P;const outbound=[];
-  const scope={AudioWorkletProcessor:class{constructor(){this.port={postMessage:m=>outbound.push(m)};}},registerProcessor:(_name,c)=>P=c,sampleRate:rate,Float32Array};
+  const scope={AudioWorkletProcessor:class{constructor(){this.port={postMessage:m=>outbound.push(m)};}},registerProcessor:(_name,c)=>P=c,sampleRate:rate,currentTime:0,Float32Array};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../background-buffered-player.js'),'utf8'),scope);
-  const p=new P({processorOptions:{chunk,capacity,prefill}});
+  const p=new P({processorOptions:{chunk,capacity,prefill,motion}});
   return {p,outbound};
 }
 function render(p,length){
@@ -50,10 +50,10 @@ test('player waits for prefill, preserves stereo order, recycles bounded buffers
   p.receive({type:'begin',generation:2});p.receive(packet(1,8,.9));assert.equal(p.queued,0);assert.equal(p.underruns,0);
   p.receive(packet(2,8,.6));p.receive({type:'stop',generation:2});assert.equal(p.queued,0);assert.ok(render(p,16)[0].every(v=>v===0));
 });
-test('real dedicated worker transfers precomputed PCM directly into the playback queue', {timeout:20000},async()=>{
+for(const motion of [false,true])test('real dedicated worker transfers '+(motion?'motion dry/wet PCM with playback metadata':'precomputed PCM')+' directly into the playback queue', {timeout:20000},async()=>{
   const url=pathToFileURL(path.join(__dirname,'../background-buffered-worker.js')).href;
   const worker=new Worker(`const {parentPort}=require('node:worker_threads');globalThis.onmessage=null;globalThis.postMessage=m=>parentPort.postMessage(m);import(${JSON.stringify(url)}).then(()=>parentPort.on('message',m=>globalThis.onmessage({data:m}))).catch(e=>{throw e});`,{eval:true});
-  const chunk=512,capacity=8,prefill=4*chunk,{p}=player(chunk,capacity,prefill),channel=new MessageChannel(),messages=[];
+  const chunk=motion?1536:512,capacity=8,prefill=4*chunk,{p,outbound}=player(chunk,capacity,prefill,48000,motion),channel=new MessageChannel(),messages=[];
   p.channel=channel.port1;channel.port1.onmessage=({data:m})=>p.receive(m);
   let failure;worker.on('error',e=>failure=e);worker.on('message',m=>{messages.push(m);if(m.type==='error')failure=Error(m.message);});
   const wait=async(pred)=>{const deadline=Date.now()+8000;while(!pred()){if(failure)throw failure;if(Date.now()>deadline)throw Error('Worker timeout: '+JSON.stringify(messages.slice(-3)));await new Promise(r=>setTimeout(r,10));}};
@@ -62,9 +62,9 @@ test('real dedicated worker transfers precomputed PCM directly into the playback
     const ir=[new Float32Array([1,.5,0,.25]),new Float32Array([1,.2])];
     // Same length stereo IR, current configuration is transferred once.
     ir[1]=new Float32Array([1,.2,0,0]);
-    const n=SatelliteDSP.fftSize(48000,128),bank=new Float32Array(9*36*n*4);
+    const block=motion?1536:128,n=SatelliteDSP.fftSize(48000,block),bank=new Float32Array(9*36*n*4);
     for(let i=0;i<9*36;i++){bank.fill(1,i*n*4,i*n*4+n);bank.fill(1,i*n*4+2*n,i*n*4+3*n);}
-    worker.postMessage({type:'init',rate:48000,chunk,capacity,channel:channel.port2,ir,processorOptions:{config:cfg,assetCount:1,blockSize:128,dsp:'auto'}},[channel.port2]);
+    worker.postMessage({type:'init',rate:48000,chunk,capacity,channel:channel.port2,ir:motion?null:ir,motion,processorOptions:{config:cfg,assetCount:1,blockSize:block,dsp:'auto'}},[channel.port2]);
     worker.postMessage({type:'assets-begin',bank},[bank.buffer]);
     worker.postMessage({type:'asset',kind:'short',asset:{url:'short',rate:48000,pcm:Float32Array.from({length:12000},(_,i)=>Math.sin(i*.04)*.2)}});
     worker.postMessage({type:'assets-end'});
@@ -79,6 +79,7 @@ test('real dedicated worker transfers precomputed PCM directly into the playback
       const out=render(p,chunk);for(const c of out)for(const v of c){assert.ok(Number.isFinite(v));peak=Math.max(peak,Math.abs(v));}
       await wait(()=>p.count===capacity);
     }
+    if(motion)assert.ok(outbound.some(m=>m.type==='motion-state'&&Number.isFinite(m.orbitTime)&&m.meters.length));
     assert.ok(peak>.001,'PCM is audible');assert.equal(p.underruns,0);assert.equal(p.playedFrames,20*chunk);
     assert.ok(messages.some(m=>m.type==='producer-status'));worker.postMessage({type:'stop'});await wait(()=>!p.active);assert.equal(p.queued,0);
     worker.postMessage({type:'start'});await wait(()=>p.count===capacity);assert.equal(p.generation,2);

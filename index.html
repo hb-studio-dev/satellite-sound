@@ -249,7 +249,8 @@ Observer coordinates are not sent to the orbital data provider.
 <script src="./permission-help.js"></script>
 <script type="module">
 import './sound-config.js?v=config-4';
-import './background-engine-policy.js?v=1';
+import './background-engine-policy.js?v=2';
+import './background-motion-sync.js?v=1';
 const audioMode=SatelliteEnginePolicy.audioMode(navigator,location.search);
 // Load one JSON snapshot before creating either engine or enabling Listen.
 try{
@@ -259,8 +260,8 @@ try{
   await import('./sound.js?v=entry-delay-1');
   if(audioMode==='main')await import('./background-main-sound.js?v=1');
   else if(audioMode!=='legacy'){
-    await import('./background-sound.js?v=stability-1');
-    if(audioMode==='adaptive')await import('./background-adaptive-sound.js?v=2');
+    await import('./background-sound.js?v=motion-1');
+    if(audioMode==='adaptive')await import('./background-adaptive-sound.js?v=3');
   }
 }catch(error){
   console.error(error);
@@ -490,7 +491,7 @@ function radarAngularMargin(px,r=radarRadius()){
 }
 function positionsAt(ms,marginDegrees=0,fullFov=fov,pose=compass.pose()){
   if(!sampleStart||!sampleEnd)return [];
-  const t=Math.max(0,Math.min(typeof androidRadar!=='undefined'&&androidRadar?3:1,(ms-sampleStart.ms)/(sampleEnd.ms-sampleStart.ms))),minimum=Math.max(-90,90-fullFov/2-marginDegrees),result=[];
+  const t=Math.max(typeof androidRadar!=='undefined'&&androidRadar?-2:0,Math.min(typeof androidRadar!=='undefined'&&androidRadar?3:1,(ms-sampleStart.ms)/(sampleEnd.ms-sampleStart.ms))),minimum=Math.max(-90,90-fullFov/2-marginDegrees),result=[];
   const frame=SatelliteTelescope.virtualFrame(pose,observer);
   if(frame){
     const minDot=Math.cos(Math.min(180,fullFov/2+marginDegrees)*RAD);
@@ -508,7 +509,7 @@ function positionsAt(ms,marginDegrees=0,fullFov=fov,pose=compass.pose()){
   // discard a point that becomes visible during normalized interpolation.
   const minUp=Math.sin(Math.min(0,minimum)*RAD),minSlope=Math.tan(minimum*RAD);
   for(const p of pairs){
-    if(t<=1&&Math.max(p.a.u,p.b.u)<minUp)continue;
+    if(t>=0&&t<=1&&Math.max(p.a.u,p.b.u)<minUp)continue;
     // Reject positions below the positive elevation threshold without allocating
     // thousands of temporary satellite objects on each video/audio update.
     if(minimum>0){
@@ -667,14 +668,14 @@ function drawRadarLabels(width,height,cx,cy,r,heading,telescope=false){
   }
   ctx.restore();
 }
-function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height||!radarRadius(width,height))return;const dpr=Math.min(window.devicePixelRatio||1,2);if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);const cx=width/2,cy=height/2,r=radarRadius(width,height);ctx.fillStyle='#0b1520';ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#294353';ctx.lineWidth=1;ctx.font='11px ui-monospace,monospace';ctx.fillStyle='#7794a8';ctx.textAlign='left';const pose=compass.pose(),heading=pose?0:compass.heading();for(const fraction of [1,2/3,1/3]){const rr=r*fraction;ctx.beginPath();ctx.arc(cx,cy,rr,0,Math.PI*2);ctx.stroke();}for(let a=0;a<360;a+=30){const t=(a-heading)*RAD;ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+r*Math.sin(t),cy-r*Math.cos(t));ctx.stroke();}ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#a9c0d1';ctx.font='bold 13px system-ui';if(!pose)for(const [a,label] of [[0,'N'],[90,'E'],[180,'S'],[270,'W']])ctx.fillText(label,cx+(r+16)*Math.sin((a-heading)*RAD),cy-(r+16)*Math.cos((a-heading)*RAD));ctx.font='10px system-ui';drawn=[];sound.updateMeters(performance.now());
+function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height||!radarRadius(width,height))return;const dpr=Math.min(window.devicePixelRatio||1,2);if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);const cx=width/2,cy=height/2,r=radarRadius(width,height);ctx.fillStyle='#0b1520';ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#294353';ctx.lineWidth=1;ctx.font='11px ui-monospace,monospace';ctx.fillStyle='#7794a8';ctx.textAlign='left';const visual=sound.playbackVisualState?.(),pose=visual?visual.pose:compass.pose(),heading=visual?visual.heading:pose?0:compass.heading();for(const fraction of [1,2/3,1/3]){const rr=r*fraction;ctx.beginPath();ctx.arc(cx,cy,rr,0,Math.PI*2);ctx.stroke();}for(let a=0;a<360;a+=30){const t=(a-heading)*RAD;ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+r*Math.sin(t),cy-r*Math.cos(t));ctx.stroke();}ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#a9c0d1';ctx.font='bold 13px system-ui';if(!pose)for(const [a,label] of [[0,'N'],[90,'E'],[180,'S'],[270,'W']])ctx.fillText(label,cx+(r+16)*Math.sin((a-heading)*RAD),cy-(r+16)*Math.cos((a-heading)*RAD));ctx.font='10px system-ui';drawn=[];sound.updateMeters(performance.now());
   // Clip only the satellite markers (including their glow and selection ring).
   // The center may travel outside the circle while a portion is still visible.
   ctx.save();ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.clip();
   // Sort by distance from the real or Telescope virtual observer.
   // Paint all sound-reactive glows first, then opaque cores back-to-front.
   // A neighboring glow must not wash out a marker's distance-coded color.
-  const sats=positionsAt(Date.now(),radarAngularMargin(RADAR_DRAW_MARGIN_PX,r),fov,pose).sort(farToNear);
+  const sats=positionsAt(visual?.orbitTime??Date.now(),radarAngularMargin(RADAR_DRAW_MARGIN_PX,r),fov,pose).sort(farToNear);
   for(const s of sats){const rr=r*(90-s.el)/(fov/2),t=(s.az-heading)*RAD,x=cx+rr*Math.sin(t),y=cy-rr*Math.cos(t);
     const meter=sound.markerLevel(s.id);
     const {radius:markerRadius,extent:markerExtent,bloomRadius,bloomAlpha}=
@@ -1234,7 +1235,7 @@ if(new URLSearchParams(location.search).get('debug')==='1'){
   control.textContent='Audio engine: ';
   const select=document.createElement('select');select.setAttribute('aria-label','Audio processing engine');
   const choices=[['auto','Auto (platform/mode)'],['main','Main (original realtime)'],
-    ['buffered','Buffered (5 s)'],['realtime','Realtime SIMD + split reverb'],['realtime-native','Realtime SIMD + native reverb']];
+    ['buffered','Buffered (5 s)'],['motion','Motion buffered (256 ms)'],['realtime','Realtime SIMD + split reverb'],['realtime-native','Realtime SIMD + native reverb']];
   for(const [value,label] of choices){const option=document.createElement('option');option.value=value;option.textContent=label;select.append(option);}
   const q=new URLSearchParams(location.search);
   const explicit=q.get('audioEngine');
@@ -1244,7 +1245,7 @@ if(new URLSearchParams(location.search).get('debug')==='1'){
     for(const key of ['engine','buffered','splitReverb','audioEngine'])url.searchParams.delete(key);
     url.searchParams.set('audioEngine',select.value);
     if(select.value==='auto')for(const key of ['dsp','latencyMs','quantum','reverb'])url.searchParams.delete(key);
-    if(audioMode==='adaptive'&&['auto','buffered','realtime'].includes(select.value)){
+    if(audioMode==='adaptive'&&['auto','buffered','motion','realtime'].includes(select.value)){
       history.replaceState(null,'',url);sound.setDebugEngine(select.value);return;
     }
     // The original main engine creates a different AudioContext. Reload

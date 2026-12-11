@@ -111,3 +111,13 @@ Node.jsでのテストはAudioWorkletの処理を模擬し、実際のカタロ�
 - Android以外の通常URLではmainブランチ（1ce0776）の従来音声経路を使います。元のAudioContext設定・128サンプルDSP・FFT・ConvolverNodeを維持するため、`background-main-*.js` に既存の音声実装を隔離しました。
 - `?view=sky&debug=1` の Audio engine 選択で Auto / Main / Buffered / Realtime SIMD + split reverb / Realtime SIMD + native reverb を比較できます。AndroidのAutoからBuffered/Realtimeへの切替はその場で実行し、別のAudioContext設定が必要な切替は再読み込み後にSound Modeを開始します。
 - デバッグコピーでは `requestedEngine`, `activeEngine`, `pendingEngine`, `engineSwitches`, `engineFailure` で自動切替状況を確認できます。WorkerがOSによって完全停止された場合の先読み継続は保証されません。
+
+### Android motion-buffered engine（約256ms）
+
+AndroidのCompass/Telescopeは短いPCMキュー（48kHzでは1536フレーム×8、最大256ms、開始時192ms）を使用します。WorkerでSIMD HRTFを計算し、dry/wetを転送、再生WorkletではPCMの取り出しと表示状態の時刻付けだけを行います。初期反射／後期残響の分離方式を維持します。PCMに姿勢・方位・軌道時刻・メーターを付け、実際の出力クロック（getOutputTimestamp、未対応時は出力レイテンシ推定）で表示することで、先読み生成時点のメーターが未来の音を表示しないようにします。キュー枯渇時は未来の姿勢へ進めません。出力機器のレイテンシは別途発生します。
+
+- Auto: `?view=sky&debug=1`（Android Sound Modeは従来の長い先読み、Compass/Telescopeはmotion）。
+- 短い先読み固定: `?view=sky&debug=1&audioEngine=motion`。
+- リアルタイム比較: `?view=sky&debug=1&audioEngine=realtime`。
+- `buffer.underruns` / `buffer.bufferedSeconds` / `buffer.minimumBufferedSeconds` / `producer.maxChunkMs` / `motionSync.maxStateStalenessMs` を確認。
+- 3種類のエンジンを初期化するので待機メモリは増加する。非Androidの通常動作は従来のmain方式のまま。

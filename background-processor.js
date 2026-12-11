@@ -37,7 +37,7 @@ class SatelliteBackgroundProcessor extends RendererBase{
     this.orbitBatch=48*this.blockSize/128;this.orbitBudget=.55*this.blockSize/128;
     this.orbitDeferrals=0;this.orbitMaxMs=0;this.controlMaxMs=0;this.dspMaxMs=0;
     this.curves=globalThis.SatelliteConfig.curves(this.cfg);
-    this.pose=null;this.virtualFrame=null;this.minDot=Math.cos(this.cfg.audioFov/2*RAD);
+    this.pose=null;this.visualPose=null;this.visualHeading=0;this.virtualFrame=null;this.minDot=Math.cos(this.cfg.audioFov/2*RAD);
     this.minUp=Math.sin(Math.max(-90,90-this.cfg.audioFov/2-7.5)*RAD);
     this.n=fftSize(sampleRate,this.blockSize);this.fft=new FFT(this.n);this.assets={long:[],short:[]};this.bank=null;this.records=[];this.observer=null;this.heading=0;this.headingTarget=0;this.fov=this.cfg.displayFov;this.voices=new Map();this.retiring=[];this.blocked=new Map();this.candidates=new Set();
     this.voicePool=[];this.voiceCapacity=0;this.voiceAllocations=0;this.visiblePositions=new Map();this.usedAssets=new Set();this.availableAssets=[];this.filterChanges=[];this.ecfScratch={x:0,y:0,z:0};this.lookScratch={e:0,n:0,u:0,range:0};
@@ -212,6 +212,7 @@ class SatelliteBackgroundProcessor extends RendererBase{
     // predictions remain on the existing bounded SGP4 sweep.
     this.virtualFrame=globalThis.SatelliteTelescope.virtualFrame(this.pose,this.observer);
     const heading=this.virtualFrame?0:this.heading;
+    this.visualPose=this.pose;this.visualHeading=heading;
     for(const s of this.virtualFrame?this.records:this.candidates){const p=this.position(s,now);if(!p||p.a>this.cfg.audioFov)continue;const kind=!p.moving||p.orbit!=='leo'?'short':'long';if(kind==='short'&&p.a>this.fov)continue;p.kind=kind;visible.set(p.id,p);}
     for(const [id,v] of this.voices)if(visible.get(id)?.kind!==v.kind){this.retire(v);this.voices.delete(id);}
     for(const [id,kind] of this.blocked)if(visible.get(id)?.kind!==kind)this.blocked.delete(id);

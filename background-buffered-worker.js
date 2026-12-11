@@ -1,6 +1,6 @@
 /* Dedicated producer. Transfer a fixed pool directly to the playback
    worklet; the main thread is never in the PCM delivery path. */
-let renderer=null,reverb=null,channel=null,chunk=8192,capacity=0,rate=48000;
+let renderer=null,reverb=null,channel=null,chunk=8192,capacity=0,rate=48000,motion=false;
 let free=[],pending=[],scheduled=false,generation=0,running=false,ready=false;
 let wet=null,latestMeters=null,remapDone=false,producedFrames=0,processingMs=0,maxChunkMs=0;
 const send=(m)=>postMessage(m);
@@ -21,12 +21,16 @@ function pump(){
   scheduled=false;
   if(!running||!free.length)return;
   const begin=performance.now(),buffer=free.pop(),data=new Float32Array(buffer);
-  const dry=[data.subarray(0,chunk),data.subarray(chunk)];
-  renderer.process([], [dry,wet]);
+  const dry=[data.subarray(0,chunk),data.subarray(chunk,2*chunk)];
+  const wetOut=motion?[data.subarray(2*chunk,3*chunk),data.subarray(3*chunk,4*chunk)]:wet;
+  const startFrame=renderer.frames;
+  renderer.process([], [dry,wetOut]);
   if(reverb)reverb.process(wet,dry);
-  else for(let ch=0;ch<2;ch++)for(let i=0;i<chunk;i++)dry[ch][i]+=wet[ch][i];
+  else if(!motion)for(let ch=0;ch<2;ch++)for(let i=0;i<chunk;i++)dry[ch][i]+=wet[ch][i];
   const elapsed=performance.now()-begin;processingMs+=elapsed;maxChunkMs=Math.max(maxChunkMs,elapsed);producedFrames+=chunk;
-  channel.postMessage({type:'pcm',generation,buffer,meters:latestMeters,remapDone},[buffer]);
+  const visual=motion?{orbitTime:renderer.epoch+startFrame/rate*1000,duration:chunk/rate,heading:renderer.visualHeading,pose:renderer.visualPose,
+    meters:Array.from(renderer.voices,([id,v])=>[id,v.meter])}:null;
+  channel.postMessage({type:'pcm',generation,buffer,meters:motion?null:latestMeters,visual,remapDone},[buffer]);
   remapDone=false;
   if(producedFrames%(chunk*6)===0)send({type:'producer-status',producedSeconds:producedFrames/rate,processingMs,maxChunkMs});
   schedule();
@@ -46,16 +50,16 @@ function control(m){
 onmessage=async({data:m})=>{
   try{
     if(m.type==='init'){
-      rate=m.rate;globalThis.sampleRate=rate;chunk=m.chunk;capacity=m.capacity;channel=m.channel;
-      await import('./background-processor.js?v=stability-1');
+      rate=m.rate;globalThis.sampleRate=rate;chunk=m.chunk;capacity=m.capacity;channel=m.channel;motion=Boolean(m.motion);
+      await import('./background-processor.js?v=motion-1');
       await import('./background-buffered-reverb.js?v=2');
       renderer=new globalThis.SatelliteBackgroundRenderer({port:{postMessage:onRenderMessage},processorOptions:{...m.processorOptions,buffered:true}});
       wet=[new Float32Array(chunk),new Float32Array(chunk)];
       if(m.ir?.length)reverb=new SatelliteBufferedReverb.BufferedReverb(m.ir,rate,chunk);
-      for(let i=0;i<capacity;i++)free.push(new ArrayBuffer(chunk*2*4));
+      for(let i=0;i<capacity;i++)free.push(new ArrayBuffer(chunk*(motion?4:2)*4));
       channel.onmessage=({data:x})=>{
         if(x.type==='retire'&&x.generation===generation)control({type:'stop'});
-        if(x.type==='recycle'&&x.buffer?.byteLength===chunk*2*4&&free.length<capacity){free.push(x.buffer);schedule();}
+        if(x.type==='recycle'&&x.buffer?.byteLength===chunk*(motion?4:2)*4&&free.length<capacity){free.push(x.buffer);schedule();}
       };
       ready=true;for(const message of pending)control(message);pending=[];return;
     }
