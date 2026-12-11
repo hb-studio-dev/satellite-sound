@@ -2,7 +2,7 @@ import './background-dsp.js?v=fast-1';
 import './background-wasm-bytes.js?v=fast-1';
 import './background-wasm-fft.js?v=fast-1';
 import './sound-config.js?v=config-4';
-import './background-telescope-math.js?v=3';
+import './background-telescope-math.js?v=4';
 import './background-orbits.js?v=worker-1';
 const {FFT,BLOCK_CHOICES,AZ_STEP,R_STEPS,fftSize,remapAssignments}=globalThis.SatelliteDSP;
 const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
@@ -80,9 +80,13 @@ class SatelliteBackgroundProcessor extends RendererBase{
       else if(m.type==='engine-channel'){
         this.engineChannel=m.channel;this.engineChannel.onmessage=({data:x})=>{
           if(x.type==='retire-engine'&&x.token>=(this.engineToken??0))this.port.onmessage({data:{type:'stop'}});
+          else if(x.type==='fallback-start'&&x.token>=(this.engineToken??0)){
+            this.heading=this.headingTarget=0;this.pose=null;this.visible=false;
+            this.port.onmessage({data:{type:'start',token:x.token,fallback:true}});
+          }
         };
       }
-      else if(m.type==='start'){this.engineToken=m.token??0;this.blockAt=0;this.remap=null;this.running=true;this.clearVoices();this.blocked.clear();this.firstSound=null;this.nextControl=this.frames;this.lastWall=0;this.maxGap=0;this.gaps=0;this.renderCount=0;this.renderTotalMs=0;this.renderMaxMs=0;this.overBudget=0;this.lateGaps=0;this.orbitDeferrals=0;this.orbitMaxMs=0;this.controlMaxMs=0;this.dspMaxMs=0;this.epoch=Date.now()-this.frames/sampleRate*1000;}
+      else if(m.type==='start'){this.engineToken=m.token??0;this.fallbackStart=Boolean(m.fallback);this.fallbackReadySent=false;this.fallbackEntryUntil=this.frames+sampleRate*2;if(m.fallback)this.nextPass=0;this.blockAt=0;this.remap=null;this.running=true;this.clearVoices();this.blocked.clear();this.firstSound=null;this.nextControl=this.frames;this.lastWall=0;this.maxGap=0;this.gaps=0;this.renderCount=0;this.renderTotalMs=0;this.renderMaxMs=0;this.overBudget=0;this.lateGaps=0;this.orbitDeferrals=0;this.orbitMaxMs=0;this.controlMaxMs=0;this.dspMaxMs=0;this.epoch=Date.now()-this.frames/sampleRate*1000;}
       else if(m.type==='stop'){this.remap=null;this.running=false;this.clearVoices();this.blocked.clear();this.dryL.fill(0);this.dryR.fill(0);this.wetL.fill(0);this.wetR.fill(0);}
       else if(m.type==='visibility'){this.visible=m.visible;if(this.visible)this.report();}
       else if(m.type==='snapshot')this.report(m.id);
@@ -218,7 +222,7 @@ class SatelliteBackgroundProcessor extends RendererBase{
       if(!v&&!this.blocked.has(id)){
         const pool=this.availableAssets;pool.length=0;for(const a of this.assets[kind])if(!used.has(a.url))pool.push(a);
         if(!pool.length){this.blocked.set(id,kind);continue;}
-        const asset=pool[Math.floor(Math.random()*pool.length)];v=this.acquireVoice(p,kind,asset,Math.max(.025,random(this.cfg.entryDelayMin,this.cfg.entryDelayMax)));this.voices.set(id,v);used.add(asset.url);
+        const asset=pool[Math.floor(Math.random()*pool.length)];v=this.acquireVoice(p,kind,asset,this.fallbackStart&&this.frames<this.fallbackEntryUntil ? .025 : Math.max(.025,random(this.cfg.entryDelayMin,this.cfg.entryDelayMax)));this.voices.set(id,v);used.add(asset.url);
         this.setFilter(v,p.az-heading,p.a/this.cfg.audioFov,true);
       }
       if(v){v.goal=kind==='long'?this.curves.level(p.a,this.fov):this.curves.shortLevel(p.a,this.fov);v.wet=this.curves.wet(kind,p.a,p.alt,this.fov);v.az=p.az-heading;v.r=clamp(p.a/this.cfg.audioFov);}
@@ -334,13 +338,15 @@ class SatelliteBackgroundProcessor extends RendererBase{
     for(const v of this.voices.values())this.renderVoice(v,base);
     for(let j=this.retiring.length-1;j>=0;j--){const v=this.retiring[j];if(base>=v.retireAt){this.releaseVoice(v);for(let k=j+1;k<this.retiring.length;k++)this.retiring[k-1]=this.retiring[k];this.retiring.length--;continue;}this.renderVoice(v,base);}
     for(let i=0;i<this.blockSize;i++){
-      let f=this.firstSound===null?0:this.cfg.masterFadeIn===0?1:clamp((base+i-this.firstSound)/(this.cfg.masterFadeIn*sampleRate));
+      const fade=this.fallbackStart ? .1 : this.cfg.masterFadeIn;
+      let f=this.firstSound===null?0:fade===0?1:clamp((base+i-this.firstSound)/(fade*sampleRate));
       if(remap){
         const frame=base+i;
         f*=frame<remap.change?1-cos((frame-remap.start)/(remap.change-remap.start)):cos((frame-remap.change)/(remap.end-remap.change));
       }
       this.dryL[i]*=f;this.dryR[i]*=f;this.wetL[i]*=f;this.wetR[i]*=f;
     }
+    if(this.fallbackStart&&!this.fallbackReadySent&&this.firstSound!==null){this.fallbackReadySent=true;this.engineChannel?.postMessage({type:'fallback-ready',token:this.engineToken});}
     const orbitBegin=monotonic();
     this.dspMaxMs=Math.max(this.dspMaxMs,orbitBegin-dspBegin);
     // Render the PCM first and reserve 20% of the block deadline for the

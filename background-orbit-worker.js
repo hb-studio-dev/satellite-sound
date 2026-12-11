@@ -1,7 +1,7 @@
 /* The only local catalog propagator. No SGP4 runs on the render or audio
    threads. Server and locally generated blocks have identical sampling and
    interpolation, and are shared with both consumers. */
-importScripts('./vendor/satellite.min.js','./background-orbits.js?v=worker-1');
+importScripts('./vendor/satellite.min.js','./background-orbits.js?v=worker-2');
 const {STEP,CHUNK,span,key,coverageEnd,Cache}=SatelliteOrbits;
 const yieldTask=()=>new Promise(resolve=>setTimeout(resolve,0));
 const LOCAL_HORIZON=60*60*1000,LOCAL_SPAN=5*STEP;
@@ -21,7 +21,7 @@ function publish(s){
     stats:{workerPropagations:s.propagations,coverageEnd:coverageEnd(blocks,now,s.records.length),
       serverBlocks:remote.length,localBlocks:s.local.length}},fresh.map(b=>b.data.buffer));
 }
-async function makeBlock(s,start,length){
+async function makeBlock(s,start,length,urgent){
   const count=s.records.length,stride=count*3,frames=length/STEP+3,data=new Float32Array(frames*stride);
   for(let j=0;j<frames;j++){
     const ms=start+(j-1)*STEP;
@@ -33,8 +33,8 @@ async function makeBlock(s,start,length){
       // prediction can cancel obsolete work, never blocking the UI.
       for(let i=0;i<count;i++){
         if(workerState!==s)return null;
-        if(i&&i%2048===0){
-          await yieldTask();
+        if(i&&i%(urgent?2048:512)===0){
+          if(urgent)await yieldTask();else await new Promise(resolve=>setTimeout(resolve,16));
           if(workerState!==s)return null;
         }
         try{
@@ -67,7 +67,7 @@ async function fillLocal(s){
       // five-minute blocks. If only future server data exists, bridge the gap.
       const start=end??Math.floor(now/STEP)*STEP;
       const length=end===null?STEP:LOCAL_SPAN;
-      const b=await makeBlock(s,start,length);
+      const b=await makeBlock(s,start,length,end===null||end-now<2*STEP);
       if(!b||workerState!==s)break;
       if((coverageEnd(s.cache.blocks,start,s.records.length)??-Infinity)<start+length)s.local.push(b);
       publish(s);

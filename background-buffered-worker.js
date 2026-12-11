@@ -47,8 +47,8 @@ onmessage=async({data:m})=>{
   try{
     if(m.type==='init'){
       rate=m.rate;globalThis.sampleRate=rate;chunk=m.chunk;capacity=m.capacity;channel=m.channel;
-      await import('./background-processor.js?v=adaptive-1');
-      await import('./background-buffered-reverb.js?v=1');
+      await import('./background-processor.js?v=stability-1');
+      await import('./background-buffered-reverb.js?v=2');
       renderer=new globalThis.SatelliteBackgroundRenderer({port:{postMessage:onRenderMessage},processorOptions:{...m.processorOptions,buffered:true}});
       wet=[new Float32Array(chunk),new Float32Array(chunk)];
       if(m.ir?.length)reverb=new SatelliteBufferedReverb.BufferedReverb(m.ir,rate,chunk);

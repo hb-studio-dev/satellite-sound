@@ -122,7 +122,7 @@
   // The worker is the sole local SGP4 producer. The UI retains its own copy
   // of immutable blocks, and the audio worklet receives only new blocks.
   class WorkerCache{
-    constructor({base='./orbit-data/',workerURL='./background-orbit-worker.js?v=1',onUpdate=()=>{},WorkerClass=g.Worker}={}){
+    constructor({base='./orbit-data/',workerURL='./background-orbit-worker.js?v=2',onUpdate=()=>{},WorkerClass=g.Worker}={}){
       this.base=base;this.onUpdate=onUpdate;this.blocks=[];this.stats=null;this.generation=0;
       try{
         this.worker=new WorkerClass(workerURL);

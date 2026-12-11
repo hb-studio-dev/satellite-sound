@@ -10,12 +10,12 @@
       this.onBackground=options.onBackground??(()=>{});
       this.stages=new Map();this.currentStage=null;this.pendingStage=null;
       this.buffered=false;this.wantSplitReverb=false;
-      this.engineSwitches=[];this.engineFailure=null;this.switchToken=0;this.debugOverride=null;
+      this.engineSwitches=[];this.engineFailure=null;this.switchToken=0;this.debugOverride=null;this.backgroundFallback=false;
     }
-    desiredEngine(){return this.debugOverride||globalThis.SatelliteEnginePolicy.desired(document.hidden,this.motionMode());}
+    desiredEngine(){if(document.hidden)return this.backgroundFallback?'realtime':'buffered';return this.debugOverride||globalThis.SatelliteEnginePolicy.desired(document.hidden,this.motionMode());}
     setDebugEngine(kind){this.debugOverride=kind==='auto'?null:kind;this.modeChanged();this.renderDiagnostics();}
     diagnosticsExtra(){return {androidAuto:true,requestedEngine:this.desiredEngine(),activeEngine:this.currentStage?.kind,
-      pendingEngine:this.pendingStage?.kind,engineSwitches:this.engineSwitches,engineFailure:this.engineFailure};}
+      pendingEngine:this.pendingStage?.kind,backgroundFallback:this.backgroundFallback,engineSwitches:this.engineSwitches,engineFailure:this.engineFailure};}
     // There is no parent reverb: each stage has an independent wet branch.
     resetReverb(){}
     async prepareSplitReverb(){}
@@ -28,8 +28,8 @@
         renderSizeHint:this.renderSizeHint,loading:this.loading,progress:this.progress,
         button:{setAttribute(){}},mix:this.ctx.createGain(),send:this.ctx.createGain(),
         getRecords:this.getRecords,getObserver:this.getObserver,getOrbitData:this.getOrbitData,getOrbitStats:this.getOrbitStats,
-        orbit:this.orbit,displayFov:this.displayFov,heading:()=>kind==='buffered'||document.hidden?0:this.heading(),
-        pose:()=>kind==='buffered'||document.hidden?null:this.pose(),meters:new Map(),activeMeterIds:new Set(),
+        orbit:this.orbit,displayFov:this.displayFov,heading:()=>kind==='buffered'||document.hidden||!stage.active?0:this.heading(),
+        pose:()=>kind==='buffered'||document.hidden||!stage.active?null:this.pose(),meters:new Map(),activeMeterIds:new Set(),
         intervals:[],sentHeading:NaN,active:false,debug:this.debug,
         report:message=>this.report(message),
         telemetry:t=>{stage.lastTelemetry=t;stage.activeMeterIds=new Set(t.meters.map(x=>x[0]));this.stageStatus(stage);},
@@ -42,18 +42,18 @@
         await stage.prepareSplitReverb();stage.resetReverb();
         await stage.setupBackground();
         this.attachMixer(stage.worklet,kind==='buffered'?1:0);
-        if(stage.lateNode)this.attachMixer(stage.lateNode,0);
+        if(stage.lateNode)this.attachMixer(stage.lateNode,0,'late');
         return stage;
       }catch(e){stage.worklet?.disconnect();stage.producer?.terminate();stage.lateWorker?.terminate();stage.lateNode?.disconnect();stage.mix.disconnect();throw e;}
     }
-    attachMixer(node,index){
+    attachMixer(node,index,role='renderer'){
       const channel=new MessageChannel();
       node.port.postMessage({type:'engine-channel',channel:channel.port1},[channel.port1]);
-      this.engineMixer.port.postMessage({type:'attach',index,channel:channel.port2},[channel.port2]);
+      this.engineMixer.port.postMessage({type:'attach',index,role,channel:channel.port2},[channel.port2]);
     }
     async setupMixer(){
       if(this.engineMixer)return;
-      await this.ctx.audioWorklet.addModule('./background-engine-mixer.js?v=1');
+      await this.ctx.audioWorklet.addModule('./background-engine-mixer.js?v=2');
       this.engineMixer=new AudioWorkletNode(this.ctx,'satellite-engine-mixer',{
         numberOfInputs:2,numberOfOutputs:1,outputChannelCount:[2],channelCount:2,channelCountMode:'explicit'});
       this.engineMixer.connect(this.mix);
@@ -61,7 +61,15 @@
         if(m.type==='switched'&&m.token===this.switchToken){
           const stage=this.stages.get(m.index===1?'buffered':'realtime');
           if(stage===this.pendingStage)this.commitSwitch(stage,m.wall);
-        }else if(m.type==='retired'&&m.token===this.switchToken){
+        }else if(m.type==='fallback'&&this.active&&m.token===this.currentStage?.startToken){
+          const stage=this.stages.get('realtime');
+          if(stage&&!stage.failed&&this.currentStage?.kind==='buffered'){
+            this.backgroundFallback=document.hidden;stage.active=true;stage.startToken=m.token;this.pendingStage=stage;
+            this.commitSwitch(stage,m.wall);
+            this.engineSwitches.at(-1).reason=m.reason;
+            if(!document.hidden){stage.lateNode?.port.postMessage({type:'start',token:this.switchToken});this.sync(true);}
+          }
+        }else if(m.type==='retired'&&(m.token===this.switchToken||m.token===this.currentStage?.startToken)){
           const stage=this.stages.get(m.index===1?'buffered':'realtime');
           if(stage&&stage!==this.currentStage&&stage!==this.pendingStage)stage.active=false;
         }
@@ -93,6 +101,7 @@
     }
     selectInitialStage(){
       if(document.hidden)this.onBackground();
+      this.backgroundFallback=false;this.engineMixer.port.postMessage({type:'visibility',hidden:document.hidden});
       for(const s of this.stages.values())this.stopStage(s);
       const wanted=this.stages.get(this.desiredEngine());
       const stage=(wanted&&!wanted.failed?wanted:[...this.stages.values()].find(x=>!x.failed));
@@ -110,7 +119,7 @@
     }
     startStage(s){
       if(s.active)return;
-      s.active=true;s.bufferStatus=null;s.producerStatus=null;s.lastTelemetry=null;
+      s.active=true;s.startToken=this.switchToken;s.bufferStatus=null;s.producerStatus=null;s.lastTelemetry=null;
       s.resetReverb();s.sync(true);
       s.sendControl({type:'visibility',visible:!document.hidden});
       s.lateNode?.port.postMessage({type:'start',token:this.switchToken});
@@ -179,13 +188,17 @@
     modeChanged(){if(this.active)this.sync(true);}
     visibility(){
       if(!this.active)return;
+      this.engineMixer?.port.postMessage({type:'visibility',hidden:document.hidden});
       if(document.hidden){
         this.onBackground();
-        this.hiddenStart={hide:Date.now(),before:this.lastTelemetry,beforeBuffer:this.bufferStatus};
+        this.hiddenStart={hide:Date.now(),contextBefore:this.ctx.state,audioTimeBefore:this.ctx.currentTime,before:this.lastTelemetry,beforeBuffer:this.bufferStatus};
         // Neutralize orientation now, even while buffering the next engine.
         this.sync(true);
       }else{
-        if(this.hiddenStart){this.intervals.push({...this.hiddenStart,show:Date.now(),context:this.ctx.state,
+        if(this.backgroundFallback&&this.currentStage?.kind==='realtime')this.currentStage.lateNode?.port.postMessage({type:'start',token:this.switchToken});
+        this.backgroundFallback=false;
+        if(this.hiddenStart){this.intervals.push({...this.hiddenStart,show:Date.now(),context:this.ctx.state,audioTimeAfter:this.ctx.currentTime,
+          audioTimeDelta:Number.isFinite(this.hiddenStart.audioTimeBefore)?this.ctx.currentTime-this.hiddenStart.audioTimeBefore:undefined,
           result:'Engine: '+this.currentStage?.kind+'; automatic background Sound Mode'});this.hiddenStart=null;}
         this.sync(true);
       }

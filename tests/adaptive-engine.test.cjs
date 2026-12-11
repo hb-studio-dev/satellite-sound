@@ -31,7 +31,7 @@ function mixer(){
     const r=()=>new Float32Array(n).fill(1),b=()=>new Float32Array(n).fill(.25),o=[new Float32Array(n),new Float32Array(n)];
     p.process([[r(),r()],[b(),b()]],[o]);return o[0];
   };
-  return {p,messages,retired,render,control,ready:token=>buffer.onmessage({data:{type:'buffer-ready',token}})};
+  return {p,messages,retired,render,control,ready:token=>buffer.onmessage({data:{type:'buffer-ready',token}}),low:token=>buffer.onmessage({data:{type:'buffer-low',token}}),fallbackReady:token=>real.onmessage({data:{type:'fallback-ready',token}})};
 }
 test('background handoff waits for PCM, then crossfades and retires realtime without main-thread calls',()=>{
   const m=mixer();m.control({type:'select',index:0,token:1,initial:true});assert.ok(m.render(20).every(x=>x===1));
@@ -80,4 +80,26 @@ test('buffered player signals only when the prefill is actually playable and acc
   engineChannel.onmessage({data:{type:'retire-engine',token:2}});assert.ok(p.active); // newer generation survived
   engineChannel.onmessage({data:{type:'retire-engine',token:4}});assert.equal(p.active,false);
   assert.ok(producer.some(m=>m.type==='retire'&&m.generation===1));assert.equal(p.queued,0);
+});
+
+test('low PCM while hidden starts standby realtime without main thread and retires depleted producer',()=>{
+  const m=mixer();m.control({type:'select',index:1,token:4,initial:true});m.ready(4);
+  m.low(4);assert.equal(m.retired.length,0); // foreground unaffected
+  m.control({type:'visibility',hidden:true});m.low(3);assert.equal(m.retired.length,0);
+  m.low(4);assert.equal(m.retired[0][1].type,'fallback-start');
+  assert.equal(m.render(300)[0],.25);m.fallbackReady(3);assert.equal(m.messages.length,0);
+  m.fallbackReady(4);assert.equal(m.messages[0].type,'fallback');assert.equal(m.messages[0].reason,'buffer-low');
+  assert.ok(m.render(350).at(-1)>.99);assert.equal(m.retired[1][0],1);assert.equal(m.retired[1][1].type,'retire-engine');
+});
+test('hidden initial buffer startup timeout also permits realtime recovery',()=>{
+  const m=mixer();m.control({type:'select',index:1,token:6,initial:true});m.control({type:'visibility',hidden:true});
+  m.render(5000);assert.equal(m.retired[0][1].type,'fallback-start');
+  m.fallbackReady(6);assert.equal(m.messages[0].reason,'buffer-start-timeout');
+});
+test('Android automatic background mode overrides foreground diagnostic engine selection',()=>{
+  let hidden=false;const env={window:{SatelliteBackgroundSound:class{}},SatelliteEnginePolicy,document:{get hidden(){return hidden;}}};
+  vm.runInNewContext(fs.readFileSync(__dirname+'/../background-adaptive-sound.js','utf8'),env);
+  const s=new env.window.SatelliteAdaptiveSound({motionMode:()=>false});s.debugOverride='realtime';
+  assert.equal(s.desiredEngine(),'realtime');hidden=true;assert.equal(s.desiredEngine(),'buffered');
+  s.backgroundFallback=true;assert.equal(s.desiredEngine(),'realtime');
 });

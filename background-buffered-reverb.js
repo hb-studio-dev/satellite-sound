@@ -14,15 +14,17 @@
       this.block=block;this.n=block*2;this.partitions=Math.ceil(channels[0].length/block);
       this.fft=new g.SatelliteDSP.FFT(this.n);
       const {n,partitions:k}=this,scale=normalize?irScale(channels,rate):1;
-      const spectrum=()=>({r:new Float32Array(n),i:new Float32Array(n)});
+      const bins=n/2+1;this.bins=bins;
+      const spectrum=()=>({r:new Float32Array(bins),i:new Float32Array(bins)});
+      this.outR=new Float32Array(n);this.outI=new Float32Array(n);
       this.filters=channels.map(channel=>Array.from({length:k},(_,p)=>{
         const f=spectrum(),start=p*block;
-        for(let j=0;j<block&&start+j<channel.length;j++)f.r[j]=channel[start+j]*scale;
-        this.fft.run(f.r,f.i);return f;
+        this.outR.fill(0);this.outI.fill(0);
+        for(let j=0;j<block&&start+j<channel.length;j++)this.outR[j]=channel[start+j]*scale;
+        this.fft.run(this.outR,this.outI);f.r.set(this.outR.subarray(0,bins));f.i.set(this.outI.subarray(0,bins));return f;
       }));
       this.inputs=Array.from({length:2},()=>Array.from({length:k},spectrum));
-      this.accR=new Float64Array(n);this.accI=new Float64Array(n);
-      this.outR=new Float32Array(n);this.outI=new Float32Array(n);
+      this.accR=new Float64Array(bins);this.accI=new Float64Array(bins);
       this.tails=[new Float32Array(block),new Float32Array(block)];
       this.cursor=0;this.count=0;
       this.routes=channels.length===4?[[[0,0],[1,2]],[[0,1],[1,3]]]:[[[0,0]],[[1,channels.length===1?0:1]]];
@@ -33,9 +35,10 @@
       // count excludes all old spectra until each ring slot is overwritten.
     }
     process(wet,dry){
-      const {n,block,partitions:k}=this;
+      const {n,block,partitions:k,bins}=this;
       for(let ch=0;ch<2;ch++){
-        const x=this.inputs[ch][this.cursor];x.r.fill(0);x.r.set(wet[ch]);x.i.fill(0);this.fft.run(x.r,x.i);
+        const x=this.inputs[ch][this.cursor];this.outR.fill(0);this.outR.set(wet[ch]);this.outI.fill(0);this.fft.run(this.outR,this.outI);
+        x.r.set(this.outR.subarray(0,bins));x.i.set(this.outI.subarray(0,bins));
       }
       this.count=Math.min(k,this.count+1);
       for(let ch=0;ch<2;ch++){
@@ -43,9 +46,12 @@
         for(const [input,filter] of this.routes[ch])for(let p=0;p<this.count;p++){
           const a=this.inputs[input][(this.cursor-p+k)%k],b=this.filters[filter][p];
           const ar=a.r,ai=a.i,br=b.r,bi=b.i;
-          for(let j=0;j<n;j++){r[j]+=ar[j]*br[j]-ai[j]*bi[j];i[j]+=ar[j]*bi[j]+ai[j]*br[j];}
+          for(let j=0;j<bins;j++){r[j]+=ar[j]*br[j]-ai[j]*bi[j];i[j]+=ar[j]*bi[j]+ai[j]*br[j];}
         }
-        this.outR.set(r);this.outI.set(i);this.fft.run(this.outR,this.outI,true);
+        this.outR.set(r);this.outI.set(i);
+        this.outI[0]=this.outI[n/2]=0;
+        for(let j=1;j<n/2;j++){this.outR[n-j]=this.outR[j];this.outI[n-j]=-this.outI[j];}
+        this.fft.run(this.outR,this.outI,true);
         const tail=this.tails[ch],output=dry[ch];
         for(let j=0;j<block;j++){output[j]+=this.outR[j]+tail[j];tail[j]=this.outR[block+j];}
       }

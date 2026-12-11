@@ -163,7 +163,7 @@
       if(!this.wantSplitReverb||this.lateNode||!this.ir)return;
       let worker,node;
       try{
-        await import('./background-buffered-reverb.js?v=1');
+        await import('./background-buffered-reverb.js?v=2');
         const rate=this.ctx.sampleRate,chunk=8192,delayBlocks=4,split=chunk*delayBlocks;
         let impulse=this.ir;
         if(impulse.sampleRate!==rate){
@@ -184,7 +184,7 @@
         node=new AudioWorkletNode(this.ctx,'satellite-late-reverb',{numberOfInputs:1,numberOfOutputs:1,
           outputChannelCount:[2],channelCount:2,channelCountMode:'explicit',
           processorOptions:{chunk,delayBlocks,capacity:12}});
-        worker=new Worker('./background-late-reverb-worker.js?v=1',{type:'module'});
+        worker=new Worker('./background-late-reverb-worker.js?v=2',{type:'module'});
         const channel=new MessageChannel();
         node.port.postMessage({type:'attach',channel:channel.port1},[channel.port1]);
         let timer;
@@ -224,7 +224,7 @@
     sendControl(message,transfers=[]){(this.producer||this.worklet.port).postMessage(message,transfers);}
     async setupBackground(){
       const buffered=this.buffered,rate=this.ctx.sampleRate;
-      await this.ctx.audioWorklet.addModule(buffered?'./background-buffered-player.js?v=2':'./background-processor.js?v=adaptive-1');
+      await this.ctx.audioWorklet.addModule(buffered?'./background-buffered-player.js?v=3':'./background-processor.js?v=stability-1');
       const preferred=renderingOptions().renderSizeHint;
       const block=buffered?selectBlock(preferred,preferred,rate):selectBlock(this.ctx.renderQuantumSize,this.renderSizeHint??preferred,rate);
       const bank=rate===48000&&this.bankBlock===block&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx,undefined,block);
@@ -266,7 +266,7 @@
         if(buffered){
           // No SharedArrayBuffer or cross-origin isolation is necessary.
           const channel=new MessageChannel();
-          const worker=new Worker('./background-buffered-worker.js?v=3',{type:'module'});
+          const worker=new Worker('./background-buffered-worker.js?v=4',{type:'module'});
           this.producer=worker;worker.onmessage=receive;worker.onerror=e=>fail(e.message||'Buffered audio worker failed. Reload to retry.');
           let ir=null;
           if(!this.bypassReverb){

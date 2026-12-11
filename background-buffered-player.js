@@ -23,7 +23,7 @@ class SatelliteBufferedPlayer extends AudioWorkletProcessor{
   recycle(packet){this.channel.postMessage({type:'recycle',buffer:packet.data.buffer},[packet.data.buffer]);}
   clear(){
     while(this.count){const p=this.queue[this.head];this.queue[this.head]=undefined;this.head=(this.head+1)%this.capacity;this.count--;this.recycle(p);}
-    this.tail=this.head;this.queued=0;this.offset=0;this.playing=false;this.started=false;this.fade=0;this.lastL=0;this.lastR=0;
+    this.lowFrames=0;this.lowReported=false;this.tail=this.head;this.queued=0;this.offset=0;this.playing=false;this.started=false;this.fade=0;this.lastL=0;this.lastR=0;
   }
   receive(m){
     if(m.type==='begin'){
@@ -64,7 +64,16 @@ class SatelliteBufferedPlayer extends AudioWorkletProcessor{
         }else{left[i]=0;if(right)right[i]=0;}
       }
     }
-    if(this.started)this.lowWater=Math.min(this.lowWater,this.queued);
+    if(this.started){
+      this.lowWater=Math.min(this.lowWater,this.queued);
+      // Signal the mixer directly; the page and PCM producer may be suspended.
+      if(this.queued<=Math.min(this.prefill*.65,sampleRate*2.5)){
+        this.lowFrames+=left.length;
+        if(this.lowFrames>=sampleRate*(this.lowReported ? .5 : .25)){
+          this.lowFrames=0;this.lowReported=true;this.engineChannel?.postMessage({type:'buffer-low',token:this.token,queuedFrames:this.queued});
+        }
+      }else{this.lowFrames=0;this.lowReported=false;}
+    }
     this.reportFrames+=left.length;if(this.active&&this.reportFrames>=sampleRate){this.reportFrames%=sampleRate;this.report();}
     return true;
   }

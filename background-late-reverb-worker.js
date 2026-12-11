@@ -1,5 +1,5 @@
 import './background-dsp.js?v=fast-1';
-import './background-buffered-reverb.js?v=1';
+import './background-buffered-reverb.js?v=2';
 let reverb,channel,chunk,generation=0,next=0,silence,output;
 function wet({data:m}){
   if(m.type==='reset'){generation=m.generation;next=0;reverb.reset();return;}
