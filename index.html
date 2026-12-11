@@ -251,6 +251,9 @@ Observer coordinates are not sent to the orbital data provider.
 import './sound-config.js?v=config-4';
 import './background-engine-policy.js?v=2';
 import './background-motion-sync.js?v=1';
+if(new URLSearchParams(location.search).get('outputTest')==='1'){
+  await import('./background-output-test.js?v=1');
+}else{
 const audioMode=SatelliteEnginePolicy.audioMode(navigator,location.search);
 // Load one JSON snapshot before creating either engine or enabling Listen.
 try{
@@ -260,7 +263,7 @@ try{
   await import('./sound.js?v=entry-delay-1');
   if(audioMode==='main')await import('./background-main-sound.js?v=pcm-stream-2');
   else if(audioMode!=='legacy'){
-    await import('./background-sound.js?v=pcm-motion-2');
+    await import('./background-sound.js?v=output-probe-1');
     if(audioMode==='adaptive')await import('./background-adaptive-sound.js?v=pcm-motion-2');
   }
 }catch(error){
@@ -1387,4 +1390,6 @@ window.addEventListener('pageshow',e=>{
 Promise.resolve(sound.preloadPromise).finally(()=>{$('listenButton').disabled=false;});
 if(isRadarUrl())enterSkyWithoutSound();
 else showView(false);
+// End of the normal satellite application; the isolated output test uses its own branch.
+}
 </script></body></html>

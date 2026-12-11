@@ -59,7 +59,7 @@ import './background-pcm-store.js?v=1';
       const title=document.createElement('summary');title.textContent='AudioWorklet diagnostics';panel.append(title);
       this.debugText=document.createElement('pre');this.debugText.style.cssText='white-space:pre-wrap;margin:6px 0;';panel.append(this.debugText);
       const button=document.createElement('button');button.textContent='Copy report';
-      button.onclick=async()=>{const playback=nativePlaybackStats(this.ctx);const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint,renderQuantumSize:this.ctx?.renderQuantumSize,session:navigator.audioSession?.type,reverb:{enabled:!this.bypassReverb,durationSeconds:this.ir?.duration,channels:this.ir?.numberOfChannels,processing:this.buffered&&!this.motionBuffer?'worker':(this.currentStage?.lateNode||this.lateNode)?'split':'native',late:this.lateStatus,splitError:this.splitError},engine:this.motionBuffer?'motion':this.buffered?'buffered':'realtime',motionSync:this.motionTimeline?.diagnostics(),buffer:this.bufferStatus,producer:this.producerStatus,playbackStats:playback,playbackSinceStart:playbackDelta(playback,this.playbackBaseline),radar:this.getRadarStats?.(),pcmCache:this.cacheStats,pcmError:this.streamError,pcmMode:this.streamEnabled?'stream':'memory',last:this.lastTelemetry,intervals:this.intervals,...this.diagnosticsExtra?.()},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
+      button.onclick=async()=>{const playback=nativePlaybackStats(this.ctx);const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint,renderQuantumSize:this.ctx?.renderQuantumSize,session:navigator.audioSession?.type,reverb:{enabled:!this.bypassReverb,durationSeconds:this.ir?.duration,channels:this.ir?.numberOfChannels,processing:this.buffered&&!this.motionBuffer?'worker':(this.currentStage?.lateNode||this.lateNode)?'split':'native',late:this.lateStatus,splitError:this.splitError},engine:this.motionBuffer?'motion':this.buffered?'buffered':'realtime',motionSync:this.motionTimeline?.diagnostics(),buffer:this.bufferStatus,producer:this.producerStatus,playbackStats:playback,playbackSinceStart:playbackDelta(playback,this.playbackBaseline),radar:this.getRadarStats?.(),outputProbe:this.outputProbeStatus,pcmCache:this.cacheStats,pcmError:this.streamError,pcmMode:this.streamEnabled?'stream':'memory',last:this.lastTelemetry,intervals:this.intervals,...this.diagnosticsExtra?.()},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
       panel.append(button);document.body.append(panel);this.renderDiagnostics();
     }
     renderDiagnostics(){
@@ -88,6 +88,7 @@ import './background-pcm-store.js?v=1';
       if(this.cacheStats)lines.push('PCM disk: '+(this.cacheStats.bytes/1048576).toFixed(1)+' MiB | cache hits: '+this.cacheStats.hits+'/'+this.cacheStats.files);
       if(this.streamError)lines.push('PCM error: '+this.streamError);
       if(t?.pcm)lines.push('PCM: '+t.pcm.mode+' | '+(t.pcm.pcmBytes/1048576).toFixed(1)+' MiB resident | missing frames: '+(t.pcm.missingSourceFrames??0)+' | delayed starts: '+(t.pcm.delayedStarts??0));
+      if(this.outputProbeStatus){const o=this.outputProbeStatus;lines.push('Output probe: max callback gap '+o.maxWallGapMs+' ms | >100ms '+o.gapsOver100Ms+' | frame discontinuities '+o.frameDiscontinuities);}
       if(i)lines.push('—— Last hidden interval ——','Hidden: '+((i.show-i.hide)/1000).toFixed(1)+' s',i.result||'Waiting for fresh worklet report…');
       this.debugText.textContent=lines.join('\n');
     }
@@ -397,6 +398,16 @@ import './background-pcm-store.js?v=1';
       })().finally(()=>{this.setupPromise=null;});
       return this.setupPromise;
     }
+    async setupOutputProbe(){
+      if(!this.debug||new URLSearchParams(location.search).get('outputProbe')!=='1'||this.outputProbe)return;
+      let node;
+      try{
+        await this.ctx.audioWorklet.addModule('./background-output-probe.js?v=1');
+        node=new AudioWorkletNode(this.ctx,'satellite-output-probe',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2]});
+        node.port.onmessage=({data:m})=>{if(m.type==='output-probe'){this.outputProbeStatus=m;this.renderDiagnostics();}};
+        this.volumeGain.connect(node);node.connect(this.ctx.destination);this.volumeGain.disconnect(this.ctx.destination);this.outputProbe=node;
+      }catch(e){if(node){try{this.volumeGain.disconnect(node);}catch{}node.disconnect();}console.warn('Output probe unavailable:',e);}
+    }
     async toggle({waitForPreload=false}={}){
       if(this.busy||(!this.ready&&!waitForPreload))return;
       if(this.active){this.stop();return;}
@@ -435,6 +446,7 @@ import './background-pcm-store.js?v=1';
         await this.prepareSplitReverb();
         if(!current())return;
         if(!this.output)this.setupGraph();
+        await this.setupOutputProbe();
         await this.ensureBackground();
         if(!current())return;
         clearTimeout(this.stopTimer);
@@ -444,6 +456,7 @@ import './background-pcm-store.js?v=1';
         this.sync(true);this.sendControl({type:'visibility',visible:!document.hidden});
         const now=this.ctx.currentTime;this.output.gain.cancelScheduledValues(now);this.output.gain.setValueAtTime(1,now);
         if(this.debug)this.playbackBaseline=nativePlaybackStats(this.ctx);
+        this.outputProbe?.port.postMessage({type:'reset'});this.outputProbeStatus=null;
         if(this.buffered){this.bufferStatus=null;this.producerStatus=null;}
         this.lateNode?.port.postMessage({type:'start'});
         const token=this.motionTimeline?(this.motionToken=(this.motionToken??0)+1):undefined;this.motionTimeline?.reset(token);this.sendControl({type:'start',token});

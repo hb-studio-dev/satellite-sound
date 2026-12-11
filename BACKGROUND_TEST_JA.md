@@ -162,3 +162,7 @@ Androidの自動モードでは、Sound Mode・バックグラウンドは長い
 診断には `pcmStages`、`pcmResidentBytes`、`producer.streamWaits`、`last.pcm.delayedStarts`（冒頭待ちが発生したDSPブロック数）を追加しました。
 `pcm=memory` は比較テスト専用で、Android自動切替では旧PR #17のように複数エンジンへ全PCMを保持します。
 OSによるAudioContext自体の停止はこの変更だけで防げるとは限りません。
+
+### 音声出力経路の切り分け
+`?outputTest=1` は衛星データ・描画・音源キャッシュ・空間処理なしの220Hz低音量テストです。Native oscillator / Native looped PCM / AudioWorklet oscillator / 約256msまたは約5秒のWorker PCMを同一端末で比較します。Nativeの2方式にAudioWorkletは接続しません。
+本体の `?view=sky&debug=1&audioEngine=buffered&radar=off&reverb=off&outputProbe=1` は本体の描画・リバーブを切り、最終出力の診断を追加する比較用です。outputProbeはデバッグ時のみ有効で、実際のWeb Audio出力前のフレーム連続性と呼び出し間隔を測ります。壁時計の間隔はバッチ処理でも長くなるため、ネイティブ音声デバイスのアンダーラン回数とは区別してください。

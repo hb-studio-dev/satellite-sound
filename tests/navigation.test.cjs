@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const html=fs.readFileSync(__dirname+'/../index.html','utf8');
-const route=html.split('// A URL change is a view transition, not a new document navigation.')[1].split('</script>')[0];
+const route=html.split('// A URL change is a view transition, not a new document navigation.')[1].split('// End of the normal satellite application')[0];
 function mock(url){
   let href=url,initCalls=0,listenCalls=0,cancelCalls=0,helpFlushes=0,helpResets=0;
   const events={},button={disabled:true,addEventListener(name,fn){events[name]=fn;}};
