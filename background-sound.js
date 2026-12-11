@@ -1,3 +1,4 @@
+import './background-pcm-store.js?v=1';
 /* Experimental background engine. The original sound.js remains intact as the
    reference implementation and provides the original decoding/graph/HRTF math. */
 (() => {
@@ -33,7 +34,7 @@
     }
     return delta;
   }
-  const file=async url=>{const r=await fetch(url);if(!r.ok)throw Error(url+' HTTP '+r.status);return r;};
+  const file=async (url,options)=>{const r=await fetch(url,options);if(!r.ok)throw Error(url+' HTTP '+r.status);return r;};
   class SatelliteBackgroundSound extends Base {
     constructor(options){
       super(options);
@@ -42,7 +43,7 @@
       this.intervals=[];this.syncTimer=null;this.lastTelemetry=null;this.snapshotId=0;
       this.pendingInterval=null;
       const query=new URLSearchParams(location.search);
-      this.debug=query.get('debug')==='1';this.bypassReverb=this.debug&&query.get('reverb')==='off';
+      this.debug=query.get('debug')==='1';this.streamEnabled=!(this.debug&&query.get('pcm')==='memory');this.cacheStats=null;this.bypassReverb=this.debug&&query.get('reverb')==='off';
       this.motionBuffer=options.audioMode==='motion';this.buffered=this.motionBuffer||options.audioMode==='buffered'||query.get('buffered')==='1';this.wantSplitReverb=(this.motionBuffer||options.audioMode==='realtime'||query.get('splitReverb')==='1')&&(!this.buffered||this.motionBuffer)&&!this.bypassReverb;const seconds=Number(query.get('bufferSeconds'));
       this.bufferSeconds=Number.isFinite(seconds)&&seconds>=2&&seconds<=15?seconds:5;
       this.bufferStatus=null;this.producerStatus=null;
@@ -58,7 +59,7 @@
       const title=document.createElement('summary');title.textContent='AudioWorklet diagnostics';panel.append(title);
       this.debugText=document.createElement('pre');this.debugText.style.cssText='white-space:pre-wrap;margin:6px 0;';panel.append(this.debugText);
       const button=document.createElement('button');button.textContent='Copy report';
-      button.onclick=async()=>{const playback=nativePlaybackStats(this.ctx);const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint,renderQuantumSize:this.ctx?.renderQuantumSize,session:navigator.audioSession?.type,reverb:{enabled:!this.bypassReverb,durationSeconds:this.ir?.duration,channels:this.ir?.numberOfChannels,processing:this.buffered&&!this.motionBuffer?'worker':(this.currentStage?.lateNode||this.lateNode)?'split':'native',late:this.lateStatus,splitError:this.splitError},engine:this.motionBuffer?'motion':this.buffered?'buffered':'realtime',motionSync:this.motionTimeline?.diagnostics(),buffer:this.bufferStatus,producer:this.producerStatus,playbackStats:playback,playbackSinceStart:playbackDelta(playback,this.playbackBaseline),radar:this.getRadarStats?.(),last:this.lastTelemetry,intervals:this.intervals,...this.diagnosticsExtra?.()},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
+      button.onclick=async()=>{const playback=nativePlaybackStats(this.ctx);const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,baseLatency:this.ctx?.baseLatency,outputLatency:this.ctx?.outputLatency,latencyHint:this.latencyHint,renderSizeHint:this.renderSizeHint,renderQuantumSize:this.ctx?.renderQuantumSize,session:navigator.audioSession?.type,reverb:{enabled:!this.bypassReverb,durationSeconds:this.ir?.duration,channels:this.ir?.numberOfChannels,processing:this.buffered&&!this.motionBuffer?'worker':(this.currentStage?.lateNode||this.lateNode)?'split':'native',late:this.lateStatus,splitError:this.splitError},engine:this.motionBuffer?'motion':this.buffered?'buffered':'realtime',motionSync:this.motionTimeline?.diagnostics(),buffer:this.bufferStatus,producer:this.producerStatus,playbackStats:playback,playbackSinceStart:playbackDelta(playback,this.playbackBaseline),radar:this.getRadarStats?.(),pcmCache:this.cacheStats,pcmError:this.streamError,pcmMode:this.streamEnabled?'stream':'memory',last:this.lastTelemetry,intervals:this.intervals,...this.diagnosticsExtra?.()},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
       panel.append(button);document.body.append(panel);this.renderDiagnostics();
     }
     renderDiagnostics(){
@@ -84,6 +85,9 @@
         'Orbit coverage: '+(t.coverageEnd?new Date(t.coverageEnd).toLocaleTimeString():'unavailable')+' | Age: '+(t.orbitAgeMs??'-')+' ms',
          'Latency hint: '+(this.latencyHint??'-')+' | base: '+((this.ctx?.baseLatency??0)*1000).toFixed(1)+' ms',
         'Render quantum: '+(this.buffered?(this.bufferStatus?.renderQuantumSize??this.ctx?.renderQuantumSize??'-'):(t.renderQuantumSize??'-'))+' | DSP block: '+(t.blockSize??'-')+' | FFT: '+(t.fftSize??'-'));
+      if(this.cacheStats)lines.push('PCM disk: '+(this.cacheStats.bytes/1048576).toFixed(1)+' MiB | cache hits: '+this.cacheStats.hits+'/'+this.cacheStats.files);
+      if(this.streamError)lines.push('PCM error: '+this.streamError);
+      if(t?.pcm)lines.push('PCM: '+t.pcm.mode+' | '+(t.pcm.pcmBytes/1048576).toFixed(1)+' MiB resident | missing frames: '+(t.pcm.missingSourceFrames??0)+' | delayed starts: '+(t.pcm.delayedStarts??0));
       if(i)lines.push('—— Last hidden interval ——','Hidden: '+((i.show-i.hide)/1000).toFixed(1)+' s',i.result||'Waiting for fresh worklet report…');
       this.debugText.textContent=lines.join('\n');
     }
@@ -96,12 +100,21 @@
         if(!Offline)throw Error('Web Audio unavailable');
         const decoder=new Offline(2,1,48000);
         const [manifest,hrtf,ir]=await Promise.all([
-          file('./audio/manifest.json').then(r=>r.json()),file('./audio/ku100.json').then(r=>r.json()),
+          file('./audio/manifest.json',{cache:'no-cache'}).then(r=>r.json()),file('./audio/ku100.json').then(r=>r.json()),
           file(CFG.irPath).then(r=>r.arrayBuffer()).then(b=>decoder.decodeAudioData(b))
         ]);
         this.hrtf=hrtf;this.ir=ir;
         this.assets=['long','short'].flatMap(kind=>manifest[kind].map(url=>({kind,url})));
-        await this.decodeAssets(decoder);
+        if(this.streamEnabled){
+          try{
+            const revisions=await file('./audio/pcm-revisions.json',{cache:'no-cache'}).then(r=>r.json()).catch(()=>({}));
+            await this.cacheAssets(decoder,revisions);
+          }catch(e){
+            this.streamError=String(e);this.streamEnabled=false;this.cacheStats=null;
+            this.assets=['long','short'].flatMap(kind=>manifest[kind].map(url=>({kind,url})));
+          }
+        }
+        if(!this.streamEnabled)await this.decodeAssets(decoder);
         // Prebuild the likely layout without opening a realtime context.
         // A browser that selects a different quantum rebuilds only the bank,
         // never re-decodes audio or uses an incompatible filter bank.
@@ -115,7 +128,69 @@
       }catch(e){
         this.assets=[];this.bank=null;
         console.error(e);this.report('Audio loading failed. Reload to retry.');
-      }finally{this.loading.hidden=true;}
+      }finally{this.loading.hidden=true;this.renderDiagnostics();}
+    }
+    async cacheAssets(decoder,revisions){
+      const db=await SatellitePCMStore.open(),result=[];
+      this.progress.max=this.assets.length||1;this.progress.value=0;
+      let bytes=0,hits=0;
+      try{
+        for(const asset of this.assets){
+          const meta=await SatellitePCMStore.prepare(db,asset,revisions[asset.url],decoder,url=>file(url,{cache:'no-cache'}));
+          result.push(meta);bytes+=meta.length*4;if(meta.hit)hits++;
+          this.progress.value=result.length;
+          this.loading.querySelector('span').textContent='Caching audio… '+result.length+' / '+this.assets.length;
+          await pause();
+        }
+        await SatellitePCMStore.prune(db,new Set(result.map(a=>a.id))).catch(e=>console.warn('PCM cache cleanup:',e));
+        this.assets=result;this.cacheStats={files:result.length,hits,bytes};
+      }finally{db.close();}
+    }
+    async connectReader(){
+      const channel=new MessageChannel(),worker=new Worker('./background-pcm-reader.js?v=1',{type:'module'});
+      this.reader=worker;
+      let timeout;
+      try{
+        await new Promise((resolve,reject)=>{
+          timeout=setTimeout(()=>reject(Error('PCM reader initialization timed out')),15000);
+          worker.onmessage=({data:m})=>m.type==='ready'?resolve():reject(Error(m.message));
+          worker.onerror=e=>reject(Error(e.message||'PCM reader failed'));
+          worker.postMessage({type:'init',port:channel.port2},[channel.port2]);
+        });
+      }catch(e){channel.port1.close();worker.terminate();this.reader=null;throw e;}
+      finally{clearTimeout(timeout);}
+      worker.onerror=e=>{this.streamError=e.message||'PCM reader failed; reload or use debug memory mode';this.renderDiagnostics();};
+      return channel.port1;
+    }
+    async sendStreamAssets(bank){
+      const port=await this.connectReader(),db=await SatellitePCMStore.open();
+      // Only the realtime renderer pins all source heads. Idle producer
+      // stages hold metadata only; read active windows on demand.
+      const pinHeads=!this.buffered;
+      // A bounded complete-file reserve lets the emergency render-thread
+      // fallback keep sounding if Android freezes both dedicated workers.
+      const reserve=new Set();let remaining=16*1048576;
+      if(this.kind==='realtime')for(const kind of ['long','short']){
+        let budget=remaining/(kind==='long'?2:1);
+        for(const a of this.assets.filter(a=>a.kind===kind).sort((a,b)=>a.length-b.length)){
+          const bytes=Math.max(0,a.length-a.chunk)*4;
+          if(bytes<=budget){reserve.add(a.id);budget-=bytes;remaining-=bytes;}
+        }
+      }
+      try{
+        this.sendControl({type:'assets-begin',bank,streamPort:port,pinHeads},[bank.buffer,port]);this.bank=null;
+        for(const {kind,url,id,rate,length,chunk} of this.assets){
+          const head=pinHeads?await SatellitePCMStore.read(db,id,0):null;
+          if(pinHeads&&(!(head instanceof Float32Array)||head.length!==Math.min(chunk,length)))throw Error('PCM cache missing: '+url);
+          const tail=reserve.has(id)?[]:null;
+          if(tail)for(let i=1;i<Math.ceil(length/chunk);i++){
+            const pcm=await SatellitePCMStore.read(db,id,i);
+            if(!(pcm instanceof Float32Array)||pcm.length!==Math.min(chunk,length-i*chunk))throw Error('PCM reserve missing: '+url);
+            tail.push(pcm);
+          }
+          this.sendControl({type:'asset',kind,asset:{url,id,rate,length,chunk,head,reserve:tail}},[...(head?[head.buffer]:[]),...(tail??[]).map(x=>x.buffer)]);
+        }
+      }finally{db.close();}
     }
     async decodeAssets(decoder){
       const jobs=this.assets.filter(asset=>!asset.pcm?.byteLength);
@@ -226,7 +301,7 @@
     sendControl(message,transfers=[]){(this.producer||this.worklet.port).postMessage(message,transfers);}
     async setupBackground(){
       const buffered=this.buffered,rate=this.ctx.sampleRate;
-      await this.ctx.audioWorklet.addModule(buffered?'./background-buffered-player.js?v=4':'./background-processor.js?v=motion-1');
+      await this.ctx.audioWorklet.addModule(buffered?'./background-buffered-player.js?v=4':'./background-processor.js?v=pcm-motion-2');
       const preferred=renderingOptions().renderSizeHint;
       const block=this.motionBuffer?selectBlock(1536,1536,rate):buffered?selectBlock(preferred,preferred,rate):selectBlock(this.ctx.renderQuantumSize,this.renderSizeHint??preferred,rate);
       const bank=rate===48000&&this.bankBlock===block&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx,undefined,block);
@@ -239,7 +314,7 @@
       this.worklet=node;
       let resolveReady,rejectReady;const ready=new Promise((r,j)=>{resolveReady=r;rejectReady=j;});ready.catch(()=>{});
       const timeout=setTimeout(()=>rejectReady(Error('Audio initialization timed out')),180000);
-      const fail=message=>{clearTimeout(timeout);rejectReady(Error(message));this.report(message);this.active=false;this.finishRemap();clearInterval(this.syncTimer);this.producer?.terminate();if(this.output){const now=this.ctx.currentTime;this.output.gain.cancelScheduledValues(now);this.output.gain.setTargetAtTime(0,now,.025);}this.button.setAttribute('aria-pressed','false');this.onEngineFailure?.(message);this.renderDiagnostics();};
+      const fail=message=>{clearTimeout(timeout);rejectReady(Error(message));this.report(message);this.active=false;this.finishRemap();clearInterval(this.syncTimer);this.producer?.terminate();this.reader?.terminate();if(this.output){const now=this.ctx.currentTime;this.output.gain.cancelScheduledValues(now);this.output.gain.setTargetAtTime(0,now,.025);}this.button.setAttribute('aria-pressed','false');this.onEngineFailure?.(message);this.renderDiagnostics();};
       node.onprocessorerror=()=>fail('Background audio processor failed. Reload to retry.');
       const receive=({data:m})=>{
         if(m.type==='ready'){clearTimeout(timeout);resolveReady();}
@@ -261,6 +336,7 @@
           }
           this.renderDiagnostics();
         }
+        else if(m.type==='pcm-status'){this.pcmStatus=m.pcm;this.renderDiagnostics();}
         else if(m.type==='producer-status'){this.producerStatus=m;this.renderDiagnostics();}
       };
       node.port.onmessage=receive;
@@ -269,7 +345,7 @@
         if(buffered){
           // No SharedArrayBuffer or cross-origin isolation is necessary.
           const channel=new MessageChannel();
-          const worker=new Worker('./background-buffered-worker.js?v=5',{type:'module'});
+          const worker=new Worker('./background-buffered-worker.js?v=pcm-motion-2',{type:'module'});
           this.producer=worker;worker.onmessage=receive;worker.onerror=e=>fail(e.message||'Buffered audio worker failed. Reload to retry.');
           let ir=null;
           if(!this.bypassReverb&&!this.motionBuffer){
@@ -285,6 +361,8 @@
           node.port.postMessage({type:'attach',channel:channel.port1},[channel.port1]);
           worker.postMessage({type:'init',rate,chunk,capacity,processorOptions,channel:channel.port2,ir,motion:this.motionBuffer},[channel.port2,...(ir||[]).map(a=>a.buffer)]);
         }
+        if(this.streamEnabled)await this.sendStreamAssets(bank);
+        else {
         // Normally every asset is already decoded. A retry after a failed
         // transfer may need to restore the detached buffers.
         if(this.assets.some(asset=>!asset.pcm?.byteLength)){
@@ -297,8 +375,9 @@
           const data=this.copyAssets?pcm.slice():pcm;
           this.sendControl({type:'asset',kind,asset:{url,rate,pcm:data}},[data.buffer]);
         }
+        }
         this.sendControl({type:'assets-end'});
-        await ready;this.assets=[];
+        await ready;if(!this.streamEnabled)this.assets=[];
       }finally{clearTimeout(timeout);this.loading.hidden=true;}
     }
     ensureBackground(){
@@ -306,10 +385,16 @@
       // subsequent clicks must wait on the same initialization, not bypass it.
       if(this.setupPromise)return this.setupPromise;
       if(this.worklet)return Promise.resolve();
-      this.setupPromise=this.setupBackground().catch(e=>{
-        this.worklet?.disconnect();this.worklet=null;this.producer?.terminate();this.producer=null;this.loading.hidden=true;
-        throw Error(e.message+' (retry or reload)');
-      }).finally(()=>{this.setupPromise=null;});
+      const cleanup=()=>{this.worklet?.disconnect();this.worklet?.port.close();this.worklet=null;this.producer?.terminate();this.producer=null;this.reader?.terminate();this.reader=null;this.loading.hidden=true;};
+      this.setupPromise=(async()=>{
+        try{await this.setupBackground();}
+        catch(e){
+          cleanup();if(!this.streamEnabled)throw e;
+          this.streamError=String(e);this.streamEnabled=false;
+          this.assets=this.assets.map(({kind,url})=>({kind,url}));
+          try{await this.setupBackground();}catch(error){cleanup();throw error;}
+        }
+      })().finally(()=>{this.setupPromise=null;});
       return this.setupPromise;
     }
     async toggle({waitForPreload=false}={}){

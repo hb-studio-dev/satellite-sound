@@ -258,10 +258,10 @@ try{
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
   await import('./sound.js?v=entry-delay-1');
-  if(audioMode==='main')await import('./background-main-sound.js?v=1');
+  if(audioMode==='main')await import('./background-main-sound.js?v=pcm-stream-2');
   else if(audioMode!=='legacy'){
-    await import('./background-sound.js?v=motion-1');
-    if(audioMode==='adaptive')await import('./background-adaptive-sound.js?v=3');
+    await import('./background-sound.js?v=pcm-motion-2');
+    if(audioMode==='adaptive')await import('./background-adaptive-sound.js?v=pcm-motion-2');
   }
 }catch(error){
   console.error(error);
@@ -1234,7 +1234,7 @@ if(new URLSearchParams(location.search).get('debug')==='1'){
   control.style.cssText='display:block;margin:6px 0;font:12px system-ui;color:inherit;';
   control.textContent='Audio engine: ';
   const select=document.createElement('select');select.setAttribute('aria-label','Audio processing engine');
-  const choices=[['auto','Auto (platform/mode)'],['main','Main (original realtime)'],
+  const choices=[['auto','Auto (platform/mode)'],['main','Main (realtime + PCM stream)'],
     ['buffered','Buffered (5 s)'],['motion','Motion buffered (256 ms)'],['realtime','Realtime SIMD + split reverb'],['realtime-native','Realtime SIMD + native reverb']];
   for(const [value,label] of choices){const option=document.createElement('option');option.value=value;option.textContent=label;select.append(option);}
   const q=new URLSearchParams(location.search);

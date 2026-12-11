@@ -121,3 +121,44 @@ AndroidのCompass/Telescopeは短いPCMキュー（48kHzでは1536フレーム×
 - リアルタイム比較: `?view=sky&debug=1&audioEngine=realtime`。
 - `buffer.underruns` / `buffer.bufferedSeconds` / `buffer.minimumBufferedSeconds` / `producer.maxChunkMs` / `motionSync.maxStateStalenessMs` を確認。
 - 3種類のエンジンを初期化するので待機メモリは増加する。非Androidの通常動作は従来のmain方式のまま。
+## PCMストリーミング比較（独立PR、全OS共通）
+
+通常の音声エンジンのHRTF、128サンプルDSP、IR・ConvolverNode、軌道計算、音量と衛星表示の連動はmainと同じです。
+`?view=sky&debug=1` はPCMストリーミング、`?view=sky&debug=1&pcm=memory` は従来の全音源RAM展開方式です。明示的な旧来の `engine=legacy` モードは変更していません。
+
+初回のみ、48kHz mono Float32 PCMに1ファイルずつデコードし、1秒単位でIndexedDBに保存します。
+全音源の冒頭1秒（短い音源は全長）をメモリに確保し、稼働中の再生位置ごとに4秒先と0.25秒後方を保持します。
+終了・退場・Remap・停止で不要なチャンクは順次解放します。重複再生の複数の再生位置にも対応します。
+音源更新時にはSHA-256の変化で別キャッシュにします。古い同一サイトパスの音源は7日経過後の起動時に整理します。
+信頼されたmainの旧プレビュー生成器がまだハッシュのサイドカーを出力しない場合、FLACを取得して内容をハッシュします（キャッシュヒット時は再デコード不要）。
+IndexedDBやWorker初期化が不可の場合は従来のメモリ方式にフォールバックし、診断に理由を表示します。
+
+### 確認項目
+- 初回のキャッシュ保存、再訪時のキャッシュヒット、音源差し替え
+- Sound Mode、Compass Mode、Telescope Modeで連続再生・Remap・停止再開
+- 音源の区間境界でクリックがないこと、音と衛星表示の同期
+- iOS、macOS、Androidのフォアグラウンドと画面ロック/バックグラウンド再生
+- レポートの `pcmMode`、`pcmCache`、`last.pcm.pcmBytes`、`peakPcmBytes`、`missingSourceFrames`、`readErrors`
+
+AudioWorkletはストレージを直接読み込めないため、専用WorkerとMessagePortで通信します。
+OS/ブラウザがバックグラウンドWorkerを停止した場合、先読み分を消費後に音源が欠落し得ます（カウントし、フェード処理で急峻な波形変化を抑えます）。
+RAM方式と比較し、実機で同じバックグラウンド継続性が得られるかを確認してください。
+`pcmBytes` はWorklet内に保持しているPCMのバイト数で、ブラウザ全体の実測メモリではありません。
+CPU、OSの音声出力、ストレージ内部使用量は別の指標です。
+
+### 自動テスト
+```sh
+node --test tests/pcm-stream.test.cjs
+python -m unittest discover -s tests -p 'test_pcm_manifest.py'
+SATELLITONE_CHROMIUM=/path/to/chromium node --test tests/pcm-browser.test.cjs
+```
+最後のテストはPlaywrightとChromiumを用意した環境で実行します。
+
+### PR #17 への統合（Android）
+Androidの自動モードでは、Sound Mode・バックグラウンドは長い先読み、Compass/Telescopeは256msの短い先読み（再生時刻に合わせた描画）、リアルタイムは緊急フォールバックです。
+全エンジンで同じIndexedDBを利用し、未稼働の先読みエンジンにはPCMを送らず、稼働中にだけチャンクを取得します。
+先読み生成ワーカーは必要なPCMが未到着なら待機し、未読込部分を無音として先行生成しません。新規音源は冒頭が到着してから発音します。
+リアルタイム待機エンジンには音源の冒頭と追加最大16MiBの完全な音源を確保します。OSがWorkerを停止した際の自律フォールバックではこの予備音源を優先するため、通常再生と音源構成が異なる場合があります。
+診断には `pcmStages`、`pcmResidentBytes`、`producer.streamWaits`、`last.pcm.delayedStarts`（冒頭待ちが発生したDSPブロック数）を追加しました。
+`pcm=memory` は比較テスト専用で、Android自動切替では旧PR #17のように複数エンジンへ全PCMを保持します。
+OSによるAudioContext自体の停止はこの変更だけで防げるとは限りません。

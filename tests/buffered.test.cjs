@@ -50,11 +50,13 @@ test('player waits for prefill, preserves stereo order, recycles bounded buffers
   p.receive({type:'begin',generation:2});p.receive(packet(1,8,.9));assert.equal(p.queued,0);assert.equal(p.underruns,0);
   p.receive(packet(2,8,.6));p.receive({type:'stop',generation:2});assert.equal(p.queued,0);assert.ok(render(p,16)[0].every(v=>v===0));
 });
-for(const motion of [false,true])test('real dedicated worker transfers '+(motion?'motion dry/wet PCM with playback metadata':'precomputed PCM')+' directly into the playback queue', {timeout:20000},async()=>{
+for(const streamed of [false,true])for(const motion of [false,true])test('real dedicated worker transfers '+(motion?'motion dry/wet PCM with playback metadata':'precomputed PCM')+(streamed?' from delayed PCM reader':' from memory')+' directly into the playback queue', {timeout:20000},async()=>{
   const url=pathToFileURL(path.join(__dirname,'../background-buffered-worker.js')).href;
   const worker=new Worker(`const {parentPort}=require('node:worker_threads');globalThis.onmessage=null;globalThis.postMessage=m=>parentPort.postMessage(m);import(${JSON.stringify(url)}).then(()=>parentPort.on('message',m=>globalThis.onmessage({data:m}))).catch(e=>{throw e});`,{eval:true});
   const chunk=motion?1536:512,capacity=8,prefill=4*chunk,{p,outbound}=player(chunk,capacity,prefill,48000,motion),channel=new MessageChannel(),messages=[];
   p.channel=channel.port1;channel.port1.onmessage=({data:m})=>p.receive(m);
+  const reader=new MessageChannel();const source=Float32Array.from({length:12000},(_,i)=>Math.sin(i*.04)*.2);let requests=0;
+  reader.port1.onmessage=({data:m})=>{reader.port1.postMessage({type:'plan-ack'});for(const j of m.jobs){requests++;setTimeout(()=>{const pcm=source.slice(j.index*2400,(j.index+1)*2400);reader.port1.postMessage({type:'chunk',id:j.id,index:j.index,pcm},[pcm.buffer]);},40);}};
   let failure;worker.on('error',e=>failure=e);worker.on('message',m=>{messages.push(m);if(m.type==='error')failure=Error(m.message);});
   const wait=async(pred)=>{const deadline=Date.now()+8000;while(!pred()){if(failure)throw failure;if(Date.now()>deadline)throw Error('Worker timeout: '+JSON.stringify(messages.slice(-3)));await new Promise(r=>setTimeout(r,10));}};
   try{
@@ -65,8 +67,13 @@ for(const motion of [false,true])test('real dedicated worker transfers '+(motion
     const block=motion?1536:128,n=SatelliteDSP.fftSize(48000,block),bank=new Float32Array(9*36*n*4);
     for(let i=0;i<9*36;i++){bank.fill(1,i*n*4,i*n*4+n);bank.fill(1,i*n*4+2*n,i*n*4+3*n);}
     worker.postMessage({type:'init',rate:48000,chunk,capacity,channel:channel.port2,ir:motion?null:ir,motion,processorOptions:{config:cfg,assetCount:1,blockSize:block,dsp:'auto'}},[channel.port2]);
-    worker.postMessage({type:'assets-begin',bank},[bank.buffer]);
-    worker.postMessage({type:'asset',kind:'short',asset:{url:'short',rate:48000,pcm:Float32Array.from({length:12000},(_,i)=>Math.sin(i*.04)*.2)}});
+    if(streamed){
+      worker.postMessage({type:'assets-begin',bank,streamPort:reader.port2,pinHeads:false},[bank.buffer,reader.port2]);
+      worker.postMessage({type:'asset',kind:'short',asset:{id:'short',url:'short',rate:48000,chunk:2400,length:source.length}});
+    }else{
+      worker.postMessage({type:'assets-begin',bank},[bank.buffer]);
+      worker.postMessage({type:'asset',kind:'short',asset:{url:'short',rate:48000,pcm:source}});
+    }
     worker.postMessage({type:'assets-end'});
     await wait(()=>messages.some(m=>m.type==='ready'));
     const start=Math.floor(Date.now()/60000)*60000,data=new Float32Array(33*3);
@@ -81,7 +88,15 @@ for(const motion of [false,true])test('real dedicated worker transfers '+(motion
     }
     if(motion)assert.ok(outbound.some(m=>m.type==='motion-state'&&Number.isFinite(m.orbitTime)&&m.meters.length));
     assert.ok(peak>.001,'PCM is audible');assert.equal(p.underruns,0);assert.equal(p.playedFrames,20*chunk);
-    assert.ok(messages.some(m=>m.type==='producer-status'));worker.postMessage({type:'stop'});await wait(()=>!p.active);assert.equal(p.queued,0);
+    assert.ok(messages.some(m=>m.type==='producer-status'));
+    if(streamed){
+      worker.postMessage({type:'snapshot',id:73});await wait(()=>messages.some(m=>m.type==='telemetry'&&m.id===73));
+      const t=messages.find(m=>m.id===73);
+      assert.ok(requests>0);assert.equal(t.pcm.missingSourceFrames,0);
+      assert.ok(messages.some(m=>m.type==='producer-status'&&m.streamWaits>0));
+    }
+    worker.postMessage({type:'stop'});await wait(()=>!p.active);assert.equal(p.queued,0);
+    if(streamed)assert.equal(messages.filter(m=>m.type==='pcm-status').at(-1).pcm.pcmBytes,0);
     worker.postMessage({type:'start'});await wait(()=>p.count===capacity);assert.equal(p.generation,2);
-  }finally{channel.port1.close();await worker.terminate();}
+  }finally{channel.port1.close();reader.port1.close();if(!streamed)reader.port2.close();await worker.terminate();}
 });

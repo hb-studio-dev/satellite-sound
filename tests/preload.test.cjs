@@ -39,7 +39,7 @@ function mock(search=''){
       return {ok:true,json:async()=>url.includes('manifest')?{long:['long.flac'],short:['short.flac']}:{},
         arrayBuffer:async()=>url};
     }};
-  vm.runInNewContext(fs.readFileSync(__dirname+'/../background-sound.js','utf8'),scope);
+  vm.runInNewContext(fs.readFileSync(__dirname+'/../background-sound.js','utf8').replace(/^import .*;$/gm,'').replace("this.streamEnabled=!(this.debug&&query.get('pcm')==='memory')","this.streamEnabled=false"),scope);
   const sound=new window.SatelliteBackgroundSound({button,loading,progress,status});
   const attachContext=(renderQuantumSize)=>{sound.ctx={sampleRate:48000,renderQuantumSize,audioWorklet:{async addModule(){modules++;}}};};
   return {sound,button,loading,fetched,decoded,messages,workletOptions,attachContext,counts:()=>({realtime,modules})};

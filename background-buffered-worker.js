@@ -1,6 +1,7 @@
 /* Dedicated producer. Transfer a fixed pool directly to the playback
    worklet; the main thread is never in the PCM delivery path. */
 let renderer=null,reverb=null,channel=null,chunk=8192,capacity=0,rate=48000,motion=false;
+let streamWaits=0,waitTimer=null;
 let free=[],pending=[],scheduled=false,generation=0,running=false,ready=false;
 let wet=null,latestMeters=null,remapDone=false,producedFrames=0,processingMs=0,maxChunkMs=0;
 const send=(m)=>postMessage(m);
@@ -20,6 +21,13 @@ function schedule(){
 function pump(){
   scheduled=false;
   if(!running||!free.length)return;
+  // Account for the final partly consumed internal block too.
+  if(renderer.stream&&!renderer.stream.readyFor(renderer.voices.values(),renderer.retiring,renderer.frames,chunk+renderer.blockSize)){
+    streamWaits++;renderer.stream.refresh(renderer.voices.values(),renderer.retiring,renderer.frames);
+    if(!waitTimer)waitTimer=setTimeout(()=>{waitTimer=null;schedule();},100);
+    return;
+  }
+  clearTimeout(waitTimer);waitTimer=null;
   const begin=performance.now(),buffer=free.pop(),data=new Float32Array(buffer);
   const dry=[data.subarray(0,chunk),data.subarray(chunk,2*chunk)];
   const wetOut=motion?[data.subarray(2*chunk,3*chunk),data.subarray(3*chunk,4*chunk)]:wet;
@@ -32,26 +40,26 @@ function pump(){
     meters:Array.from(renderer.voices,([id,v])=>[id,v.meter])}:null;
   channel.postMessage({type:'pcm',generation,buffer,meters:motion?null:latestMeters,visual,remapDone},[buffer]);
   remapDone=false;
-  if(producedFrames%(chunk*6)===0)send({type:'producer-status',producedSeconds:producedFrames/rate,processingMs,maxChunkMs});
+  if(producedFrames%(chunk*6)===0)send({type:'producer-status',producedSeconds:producedFrames/rate,processingMs,maxChunkMs,streamWaits});
   schedule();
 }
 function control(m){
   if(m.type==='start'){
-    generation++;running=true;producedFrames=0;processingMs=0;maxChunkMs=0;latestMeters=null;remapDone=false;
+    generation++;running=true;streamWaits=0;producedFrames=0;processingMs=0;maxChunkMs=0;latestMeters=null;remapDone=false;
     renderer.frames=0;renderer.blockAt=0;renderer.lastReport=0;renderer.lastMeter=0;renderer.pass=null;renderer.nextPass=0;renderer.candidates.clear();
     if(reverb)reverb.reset();
     renderer.port.onmessage({data:m});channel.postMessage({type:'begin',generation,token:m.token});schedule();return;
   }
   if(m.type==='stop'){
-    running=false;renderer.port.onmessage({data:m});channel.postMessage({type:'stop',generation});return;
+    running=false;clearTimeout(waitTimer);waitTimer=null;renderer.port.onmessage({data:m});channel.postMessage({type:'stop',generation});return;
   }
-  renderer.port.onmessage({data:m});schedule();
+  renderer.port.onmessage({data:m});if(renderer.stream)renderer.stream.onData=schedule;schedule();
 }
 onmessage=async({data:m})=>{
   try{
     if(m.type==='init'){
       rate=m.rate;globalThis.sampleRate=rate;chunk=m.chunk;capacity=m.capacity;channel=m.channel;motion=Boolean(m.motion);
-      await import('./background-processor.js?v=motion-1');
+      await import('./background-processor.js?v=pcm-motion-2');
       await import('./background-buffered-reverb.js?v=2');
       renderer=new globalThis.SatelliteBackgroundRenderer({port:{postMessage:onRenderMessage},processorOptions:{...m.processorOptions,buffered:true}});
       wet=[new Float32Array(chunk),new Float32Array(chunk)];

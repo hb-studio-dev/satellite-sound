@@ -16,7 +16,7 @@
     desiredEngine(){if(document.hidden)return this.backgroundFallback?'realtime':'buffered';const wanted=this.debugOverride||globalThis.SatelliteEnginePolicy.desired(document.hidden,this.motionMode());return this.stages.get(wanted)?.failed?'realtime':wanted;}
     setDebugEngine(kind){this.debugOverride=kind==='auto'?null:kind;this.modeChanged();this.renderDiagnostics();}
     diagnosticsExtra(){return {androidAuto:true,requestedEngine:this.desiredEngine(),activeEngine:this.currentStage?.kind,
-      pendingEngine:this.pendingStage?.kind,motionSync:this.currentStage?.motionBuffer?this.currentStage.motionTimeline?.diagnostics():undefined,backgroundFallback:this.backgroundFallback,engineSwitches:this.engineSwitches,engineFailure:this.engineFailure};}
+      pendingEngine:this.pendingStage?.kind,motionSync:this.currentStage?.motionBuffer?this.currentStage.motionTimeline?.diagnostics():undefined,backgroundFallback:this.backgroundFallback,engineSwitches:this.engineSwitches,engineFailure:this.engineFailure,pcmStages:Object.fromEntries([...this.stages].map(([k,s])=>[k,{...s.pcmStatus,error:s.streamError}])),pcmResidentBytes:[...this.stages.values()].reduce((n,s)=>n+(s.pcmStatus?.pcmBytes??0),0)};}
     // There is no parent reverb: each stage has an independent wet branch.
     resetReverb(){}
     async prepareSplitReverb(){}
@@ -25,7 +25,7 @@
       Object.assign(stage,{
         kind,buffered:kind!=='realtime',motionBuffer:kind==='motion',bufferSeconds:this.bufferSeconds,
         motionTimeline:kind==='motion'?new SatelliteMotionSync.MotionTimeline():null,
-        copyAssets,wantSplitReverb:kind!=='buffered'&&!this.bypassReverb&&new URLSearchParams(location.search).get('splitReverb')!=='0',
+        streamEnabled:this.streamEnabled,cacheStats:this.cacheStats,copyAssets,wantSplitReverb:kind!=='buffered'&&!this.bypassReverb&&new URLSearchParams(location.search).get('splitReverb')!=='0',
         bypassReverb:this.bypassReverb,ctx:this.ctx,ir:this.ir,hrtf:this.hrtf,assets,bank,bankBlock:this.bankBlock,
         renderSizeHint:this.renderSizeHint,loading:this.loading,progress:this.progress,
         button:{setAttribute(){}},mix:this.ctx.createGain(),send:this.ctx.createGain(),
@@ -34,7 +34,7 @@
         pose:()=>kind==='buffered'||document.hidden||!stage.active?null:this.pose(),meters:new Map(),activeMeterIds:new Set(),
         intervals:[],sentHeading:NaN,active:false,debug:this.debug,
         report:message=>this.report(message),
-        telemetry:t=>{stage.lastTelemetry=t;stage.activeMeterIds=new Set(t.meters.map(x=>x[0]));this.stageStatus(stage);},
+        telemetry:t=>{stage.lastTelemetry=t;stage.pcmStatus=t.pcm;stage.activeMeterIds=new Set(t.meters.map(x=>x[0]));this.stageStatus(stage);},
         renderDiagnostics:()=>this.stageStatus(stage),onMeters:()=>this.stageStatus(stage),
         finishRemap:()=>{if(this.currentStage===stage)this.finishRemap();},
         onEngineFailure:message=>{stage.failed=true;this.engineFailed(stage,message);}
@@ -46,7 +46,7 @@
         this.attachMixer(stage.worklet,indexOf(kind));
         if(stage.lateNode)this.attachMixer(stage.lateNode,indexOf(kind),'late');
         return stage;
-      }catch(e){stage.worklet?.disconnect();stage.producer?.terminate();stage.lateWorker?.terminate();stage.lateNode?.disconnect();stage.mix.disconnect();throw e;}
+      }catch(e){stage.worklet?.disconnect();stage.producer?.terminate();stage.reader?.terminate();stage.worklet?.port.close();stage.lateWorker?.terminate();stage.lateNode?.disconnect();stage.mix.disconnect();throw e;}
     }
     attachMixer(node,index,role='renderer'){
       const channel=new MessageChannel();
@@ -86,8 +86,8 @@
         this.selectInitialStage();return Promise.resolve();
       }
       this.setupPromise=(async()=>{
-        // Transfer one copy of each decoded PCM to each renderer, not a
-        // second network/decode pass. Inactive renderers generate no PCM.
+        // Stream stages share the disk cache, not whole-library PCM copies.
+        // Explicit memory comparison retains the original transfer path.
         await this.setupMixer();
         const first=this.desiredEngine(),order=[first,...['buffered','motion','realtime'].filter(k=>k!==first)];
         const originals=this.assets;
@@ -97,6 +97,13 @@
             const bank=copy?this.bank?.slice():this.bank;
             this.stages.set(order[i],await this.createStage(order[i],assets,bank,copy));
           }catch(e){this.engineFailure=order[i]+': '+e.message;console.warn(this.engineFailure);}
+        }
+        if(!this.stages.size&&this.streamEnabled){
+          this.streamError=this.engineFailure;this.streamEnabled=false;
+          this.assets=originals.map(({kind,url})=>({kind,url}));
+          const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+          await this.decodeAssets(new Offline(2,1,48000));
+          this.stages.set('realtime',await this.createStage('realtime',this.assets,this.bank,false));
         }
         this.assets=[];this.bank=null;
         if(!this.stages.size)throw Error(this.engineFailure||'Audio initialization failed');
