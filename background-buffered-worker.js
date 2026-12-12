@@ -59,7 +59,7 @@ onmessage=async({data:m})=>{
   try{
     if(m.type==='init'){
       rate=m.rate;globalThis.sampleRate=rate;chunk=m.chunk;capacity=m.capacity;channel=m.channel;motion=Boolean(m.motion);
-      await import('./background-processor.js?v=pcm-motion-2');
+      await import('./background-processor.js?v=pcm-stable-1');
       await import('./background-buffered-reverb.js?v=2');
       renderer=new globalThis.SatelliteBackgroundRenderer({port:{postMessage:onRenderMessage},processorOptions:{...m.processorOptions,buffered:true}});
       wet=[new Float32Array(chunk),new Float32Array(chunk)];
