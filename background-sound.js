@@ -99,6 +99,7 @@ import './background-pcm-store.js?v=1';
       if(this.streamError)lines.push('PCM error: '+this.streamError);
       if(t?.pcm)lines.push('PCM: '+t.pcm.mode+' | '+(t.pcm.pcmBytes/1048576).toFixed(1)+' MiB resident | missing frames: '+(t.pcm.missingSourceFrames??0)+' | delayed starts: '+(t.pcm.delayedStarts??0));
       if(this.outputProbeStatus){const o=this.outputProbeStatus;lines.push('Output probe: max callback gap '+o.maxWallGapMs+' ms | >100ms '+o.gapsOver100Ms+' | frame discontinuities '+o.frameDiscontinuities);}
+      if(t?.pcm?.mode==='stream')lines.push('PCM stalls: '+(t.pcm.stallEvents??0)+' | stalled blocks: '+(t.pcm.stalledBlocks??0)+' | delayed start blocks: '+(t.pcm.delayedStarts??0));
       if(i)lines.push('—— Last hidden interval ——','Hidden: '+((i.show-i.hide)/1000).toFixed(1)+' s',i.result||'Waiting for fresh worklet report…');
       this.debugText.textContent=lines.join('\n');
     }
@@ -312,7 +313,7 @@ import './background-pcm-store.js?v=1';
     sendControl(message,transfers=[]){(this.producer||this.worklet.port).postMessage(message,transfers);}
     async setupBackground(){
       const buffered=this.buffered,rate=this.ctx.sampleRate;
-      await this.ctx.audioWorklet.addModule(buffered?'./background-buffered-player.js?v=4':'./background-processor.js?v=stagger-1');
+      await this.ctx.audioWorklet.addModule(buffered?'./background-buffered-player.js?v=4':'./background-processor.js?v=pcm-stable-1');
       const preferred=renderingOptions().renderSizeHint;
       const independent=!buffered&&this.independentBlock;
       const block=this.motionBuffer?selectBlock(1536,1536,rate):buffered?selectBlock(preferred,preferred,rate):independent||selectBlock(this.ctx.renderQuantumSize,this.renderSizeHint??preferred,rate);
@@ -357,7 +358,7 @@ import './background-pcm-store.js?v=1';
         if(buffered){
           // No SharedArrayBuffer or cross-origin isolation is necessary.
           const channel=new MessageChannel();
-          const worker=new Worker('./background-buffered-worker.js?v=pcm-motion-2',{type:'module'});
+          const worker=new Worker('./background-buffered-worker.js?v=pcm-stable-1',{type:'module'});
           this.producer=worker;worker.onmessage=receive;worker.onerror=e=>fail(e.message||'Buffered audio worker failed. Reload to retry.');
           let ir=null;
           if(!this.bypassReverb&&!this.motionBuffer){

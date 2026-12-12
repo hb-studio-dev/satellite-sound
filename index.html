@@ -261,9 +261,9 @@ try{
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
   await import('./sound.js?v=entry-delay-1');
-  if(audioMode==='main')await import('./background-main-sound.js?v=pcm-stream-2');
+  if(audioMode==='main')await import('./background-main-sound.js?v=pcm-stable-1');
   else if(audioMode!=='legacy'){
-    await import('./background-sound.js?v=android-realtime-1');
+    await import('./background-sound.js?v=pcm-stable-1');
     if(audioMode==='adaptive')await import('./background-adaptive-sound.js?v=pcm-motion-2');
   }
 }catch(error){

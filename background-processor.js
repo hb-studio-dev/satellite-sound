@@ -1,4 +1,4 @@
-import './background-pcm-stream.js?v=2';
+import './background-pcm-stream.js?v=stable-1';
 import './background-dsp.js?v=fast-1';
 import './background-wasm-bytes.js?v=fast-1';
 import './background-wasm-fft.js?v=fast-1';
@@ -21,7 +21,7 @@ class Voice{
   }
   reset(s,kind,asset,now,delay){
     this.id=s.id;this.kind=kind;this.asset=asset;this.next=now+Math.round(delay*sampleRate);
-    this.sources.length=0;this.streamGain=1;this.streamLast=0;this.streamStalled=false;this.firstPending=true;this.g=0;this.w=0;this.goal=0;this.wet=0;
+    this.sources.length=0;this.streamGain=1;this.streamLast=0;this.streamStalled=false;this.streamRecovering=false;this.streamFadeAt=0;this.streamFadeFrom=0;this.firstPending=true;this.g=0;this.w=0;this.goal=0;this.wet=0;
     this.history.fill(0);this.filter.fill(0);this.target.fill(0);
     this.filterMoving=true;this.lastAz=NaN;this.lastR=NaN;this.lastFilter=-Infinity;this.meter=0;this.tailBlocks=0;this.retired=false;this.retireAt=Infinity;
     return this;
@@ -107,7 +107,7 @@ class SatelliteBackgroundProcessor extends RendererBase{
   acquireVoice(p,kind,asset,delay){
     let v=this.voicePool.pop();
     if(!v){v=new Voice(null,null,null,0,this.n,.025,this.wasm?.voiceStorage());this.voiceAllocations++;}
-    return v.reset(p,kind,asset,this.frames,delay);
+    if(this.stream)this.stream.nextRefresh=0;return v.reset(p,kind,asset,this.frames,delay);
   }
   releaseVoice(v){
     v.sources.length=0;v.asset=null;v.id=null;
@@ -131,7 +131,7 @@ class SatelliteBackgroundProcessor extends RendererBase{
     for(const v of voices){
       const asset=assignments.get(v.id);
       if(!asset||asset.url===v.asset.url)continue;
-      v.asset=asset;v.streamGain=1;v.streamLast=0;v.streamStalled=false;v.sources.length=0;v.history.fill(0);v.tailBlocks=0;
+      v.asset=asset;v.streamGain=1;v.streamLast=0;v.streamStalled=false;v.streamRecovering=false;v.streamFadeAt=0;v.streamFadeFrom=0;v.sources.length=0;v.history.fill(0);v.tailBlocks=0;
       v.next=v.firstPending?Math.max(v.next,base):base; // Reuse the positioned voice and its HRTF, not the previous sources.
     }
     for(const v of this.retiring)this.releaseVoice(v);
@@ -245,11 +245,11 @@ class SatelliteBackgroundProcessor extends RendererBase{
   renderVoice(v,base){
     const n=this.n,h=v.history,asset=v.asset.pcm,streamed=Boolean(this.stream),len=streamed?v.asset.length:asset.length,step=v.asset.rate/sampleRate;
     h.copyWithin(0,this.blockSize);let power=0,nonzero=false;
-    if(streamed&&!v.retired&&v.next<base+this.blockSize&&!v.asset.chunks[0])this.stream.delayedStarts++;
     const fadeFrames=Math.max(1,Math.min(FADE*sampleRate,len/step/4)),direct=step===1;
+    const pcmBlock=streamed?this.stream.renderPCM(v,base,this.blockSize,fadeFrames,this):null;
     // Silent scheduled voices need envelope state and FIR tails, but no PCM
     // synthesis loop. The original per-sample envelope remains exact.
-    if(!v.sources.length&&(v.retired||v.next>=base+this.blockSize)){
+    if(!v.sources.length&&(v.retired||v.next>=base+this.blockSize)&&(!streamed||(!v.streamStalled&&!v.streamRecovering&&v.streamLast===0))){
       h.fill(0,n-this.blockSize);
       if(this.wasm)this.wasm.mono.fill(0);
       else for(let i=0;i<this.blockSize;i++){
@@ -257,33 +257,29 @@ class SatelliteBackgroundProcessor extends RendererBase{
         this.gain[i]=v.g;this.wets[i]=v.w;
       }
     }else for(let i=0;i<this.blockSize;i++){
-      const f=base+i;
-      if(!v.retired&&f>=v.next&&(!streamed||v.asset.chunks[0])){
-        v.sources.push(f);v.firstPending=false;this.events++;
-        if(this.firstSound===null||f<this.firstSound)this.firstSound=f;
-        const d=len/step;v.next=f+Math.max(1,Math.round(v.kind==='long'?d*random(this.cfg.longRepeatMin,this.cfg.longRepeatMax):d+random(this.cfg.shortGapMin,this.cfg.shortGapMax)*sampleRate));
-      }
-      let x=0,missing=false;
-      for(let j=v.sources.length-1;j>=0;j--){
-        const age=f-v.sources[j],pos=age*step;if(pos>=len){
-          // Preserve accumulation order, without splice's result array.
-          for(let k=j+1;k<v.sources.length;k++)v.sources[k-1]=v.sources[k];
-          v.sources.length--;continue;
+      let x;
+      if(streamed)x=pcmBlock[i];
+      else{
+        const f=base+i;
+        if(!v.retired&&f>=v.next){
+          v.sources.push(f);v.firstPending=false;this.events++;
+          if(this.firstSound===null||f<this.firstSound)this.firstSound=f;
+          const d=len/step;v.next=f+Math.max(1,Math.round(v.kind==='long'?d*random(this.cfg.longRepeatMin,this.cfg.longRepeatMax):d+random(this.cfg.shortGapMin,this.cfg.shortGapMax)*sampleRate));
         }
-        if(age<0)continue;
-        const env=clamp(Math.min(age,(len-pos)/step)/fadeFrames);
-        // Decoder and renderer normally both run at 48 kHz. Integer source
-        // positions need no interpolation, while other rates retain it.
-        if(streamed){
-          const k=Math.floor(pos),t=pos-k,a=SatellitePCMStream.sample(v.asset,k),b=t===0?0:SatellitePCMStream.sample(v.asset,k+1);
-          if(Number.isNaN(a)||Number.isNaN(b)){missing=true;continue;}
-          x+=(a*(1-t)+b*t)*env;
-        }else if(direct)x+=asset[age]*env;
-        else{const k=Math.floor(pos),t=pos-k;x+=(asset[k]*(1-t)+(asset[k+1]||0)*t)*env;}
-      }
-      if(streamed){
-        if(missing){this.stream.missingFrames++;if(!v.streamStalled){v.streamStalled=true;v.streamGain=1;}x=v.streamLast*v.streamGain;v.streamGain=Math.max(0,v.streamGain-1/128);}
-        else{if(v.streamStalled){v.streamStalled=false;v.streamGain=0;}if(v.streamGain<1){x*=v.streamGain;v.streamGain=Math.min(1,v.streamGain+1/128);}v.streamLast=x;}
+        x=0;
+        for(let j=v.sources.length-1;j>=0;j--){
+          const age=f-v.sources[j],pos=age*step;if(pos>=len){
+            // Preserve accumulation order, without splice's result array.
+            for(let k=j+1;k<v.sources.length;k++)v.sources[k-1]=v.sources[k];
+            v.sources.length--;continue;
+          }
+          if(age<0)continue;
+          const env=clamp(Math.min(age,(len-pos)/step)/fadeFrames);
+          // Decoder and renderer normally both run at 48 kHz. Integer source
+          // positions need no interpolation, while other rates retain it.
+          if(direct)x+=asset[age]*env;
+          else{const k=Math.floor(pos),t=pos-k;x+=(asset[k]*(1-t)+(asset[k+1]||0)*t)*env;}
+        }
       }
       h[n-this.blockSize+i]=x;if(x!==0)nonzero=true;
       if(this.wasm)this.wasm.mono[i]=x;

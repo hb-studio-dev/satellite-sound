@@ -94,15 +94,46 @@ for(const rate of [48000,44100])test('streaming and main PCM/DSP match sample-fo
   }
   assert.equal(stream.p.stream.missingFrames,0);
 });
-test('missing chunks fade safely, count dropped source frames and recover without NaN',()=>{
+test('missing chunk pauses source clock and resumes continuously even before fade-out completes',()=>{
   const {p,v}=renderSetup(48000,true);v.sources=[0];delete v.asset.chunks[1];
-  p.renderVoice(v,47872);p.renderVoice(v,48000);assert.ok(p.stream.missingFrames>=128);
-  p.renderVoice(v,48128);assert.ok(v.streamStalled);assert.equal(v.streamGain,0);
+  p.renderVoice(v,47872);p.renderVoice(v,48000);
+  assert.equal(p.stream.missingFrames,128);assert.equal(v.sources[0],128);
+  assert.ok(v.streamStalled);assert.ok(v.streamGain>0);
+  const boundary=v.streamLast;
   v.asset.chunks[1]=new Float32Array(48000).fill(.1);
-  p.renderVoice(v,48256);assert.equal(v.streamStalled,false);assert.equal(v.streamGain,1);
-  assert.ok(p.dryL.every(Number.isFinite));
+  p.renderVoice(v,48128);
+  assert.equal(v.streamStalled,false);
+  assert.equal(v.history[p.n-128],Math.fround(boundary));
+  assert.equal(v.sources[0],128);assert.ok(p.dryL.every(Number.isFinite));
+  for(let f=48256;f<48768;f+=128)p.renderVoice(v,f);
+  assert.equal(v.streamGain,1);assert.equal(v.streamRecovering,false);
+  assert.equal(p.stream.stallEvents,1);
 });
-
+test('new occurrences wait for a two-second prefix; already sounding occurrences are not paused',()=>{
+  const {p,v}=renderSetup(48000,true);v.sources=[];v.next=0;
+  const second=v.asset.chunks[1];delete v.asset.chunks[1];
+  p.renderVoice(v,0);assert.equal(p.events,0);assert.equal(v.sources.length,0);assert.equal(p.stream.delayedStarts,1);
+  v.asset.chunks[1]=second;p.renderVoice(v,128);
+  assert.equal(p.events,1);assert.equal(v.sources[0],128);
+  // A repeat is due but its prefix has not been prefetched. The active
+  // source is well past that prefix, so it must continue independently.
+  v.sources=[0];v.next=120000;delete v.asset.chunks[1];
+  p.renderVoice(v,120000);
+  assert.equal(p.events,1);assert.equal(v.sources[0],0);assert.equal(p.stream.stallEvents,0);
+  assert.ok(p.dryL.some(x=>x!==0));
+});
+test('many long assets keep only the four-second active windows; retirement releases them',()=>{
+  const port=makePort(),s=new PCMStream(port,48000),assets=Array.from({length:80},(_,i)=>makeAsset('asset'+i,48000*60));
+  for(const a of assets)s.add(a);
+  const pinned=s.bytes,voices=assets.slice(0,30).map(a=>({asset:a,sources:[0],next:Infinity}));
+  s.refresh(voices,[],0);for(const job of port.messages.at(-1).jobs)deliver(s,port,job);port.ack();
+  assert.equal(s.bytes-pinned,30*4*48000*4);
+  s.refresh(voices,[],10*48000);
+  for(const job of port.messages.at(-1).jobs)deliver(s,port,job);port.ack();
+  assert.ok(s.bytes-pinned<=30*6*48000*4);
+  s.clear(10*48000);assert.equal(s.bytes,pinned);
+  assert.ok(s.peak<assets.reduce((n,a)=>n+a.length*4,0));
+});
 test('producer requests head lazily, gates entire active range, and releases everything on stop',()=>{
   const p=makePort(),s=new PCMStream(p,48000,{pinHeads:false,producer:true}),a=makeAsset('a');
   delete a.head;s.add(a);assert.equal(s.bytes,0);
