@@ -79,5 +79,28 @@
     const angle=Math.atan2(Math.hypot(x,y),z)*DEG;
     return {az:(Math.atan2(x,y)*DEG+360)%360,el:90-angle,a:2*angle};
   }
-  globalThis.SatelliteTelescope={quaternion,smooth,basis,inside,project,stabilize,virtualFrame,movingAt};
+  // Conservative geocentric cone for the radar. A virtual observer's
+  // origin and every accepted sight-line lie in the view cone, so their
+  // sum (the satellite ECF vector) does too for cone angles below 90°.
+  // Bound normalized displacement for t in [0,3], including the radar's
+  // two-second extrapolation, by 2*|p-a|/|a| <= 6*|b-a|/|a|.
+  function preparePair(pair){
+    const {a,b}=pair,r=Math.hypot(a.x,a.y,a.z);
+    pair.gx=a.x/r;pair.gy=a.y/r;pair.gz=a.z/r;
+    pair.gpad=6*Math.hypot(b.x-a.x,b.y-a.y,b.z-a.z)/r;
+  }
+  class ConeCache{
+    constructor(){this.values=[];this.source=null;}
+    get(pairs,version,frame,halfAngle){
+      const [ox,oy,oz]=frame.origin;
+      if(halfAngle+8>=90||!inside(ox,oy,oz,frame,Math.cos(halfAngle*RAD)))return pairs;
+      const f=frame.forward;
+      if(this.source===pairs&&this.version===version&&halfAngle<=this.halfAngle&&dot(f,this.center)>=Math.cos(8*RAD))return this.values;
+      this.source=pairs;this.version=version;this.center=f.slice();this.halfAngle=halfAngle;
+      const threshold=Math.cos((halfAngle+8)*RAD),values=this.values;values.length=0;
+      for(const p of pairs)if(!Number.isFinite(p.gpad)||p.gx*f[0]+p.gy*f[1]+p.gz*f[2]+p.gpad>=threshold-1e-10)values.push(p);
+      return values;
+    }
+  }
+  globalThis.SatelliteTelescope={preparePair,ConeCache,quaternion,smooth,basis,inside,project,stabilize,virtualFrame,movingAt};
 })();

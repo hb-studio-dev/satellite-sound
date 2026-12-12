@@ -102,3 +102,25 @@ test('missing chunks fade safely, count dropped source frames and recover withou
   p.renderVoice(v,48256);assert.equal(v.streamStalled,false);assert.equal(v.streamGain,1);
   assert.ok(p.dryL.every(Number.isFinite));
 });
+
+test('producer requests head lazily, gates entire active range, and releases everything on stop',()=>{
+  const p=makePort(),s=new PCMStream(p,48000,{pinHeads:false,producer:true}),a=makeAsset('a');
+  delete a.head;s.add(a);assert.equal(s.bytes,0);
+  const v={asset:a,sources:[],next:0};
+  s.refresh([v],[],0);const jobs=p.messages.at(-1).jobs;assert.equal(jobs[0].index,0);
+  assert.equal(s.readyFor([v],[],0,8192),false);
+  deliver(s,p,jobs[0]);assert.equal(s.readyFor([v],[],0,8192),true);
+  v.sources=[0];v.next=Infinity;
+  assert.equal(s.readyFor([v],[],47000,8192),false);
+  deliver(s,p,jobs[1]);assert.equal(s.readyFor([v],[],47000,8192),true);
+  s.clear(48000);assert.equal(s.bytes,0);assert.ok(!a.chunks[0]);
+});
+test('bounded emergency reserve is still playable after reader is unavailable',()=>{
+  const p=makePort(),s=new PCMStream(p,48000),a=makeAsset('reserve',48000*3);
+  a.reserve=[new Float32Array(48000).fill(.3),new Float32Array(48000).fill(.4)];
+  s.add(a);assert.equal(s.reserveBytes,96000*4);
+  const v={asset:a,sources:[0],next:Infinity};
+  s.refresh([v],[],48000*2);s.clear(48000*3);
+  assert.equal(s.bytes,144000*4);assert.ok(Math.abs(sample(a,100000)-.4)<1e-6);
+  assert.equal(s.readyFor([v],[],48000,48000),true);
+});
