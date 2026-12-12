@@ -5,7 +5,7 @@ import './background-main-wasm-fft.js?v=2';
 import './sound-config.js?v=config-4';
 import './background-telescope-math.js?v=3';
 import './background-main-orbits.js?v=2';
-import './background-pcm-stream.js?v=2';
+import './background-pcm-stream.js?v=stable-1';
 const sat=globalThis.satellite;
 const {FFT,BLOCK:B,AZ_STEP,R_STEPS,fftSize,remapAssignments}=globalThis.SatelliteDSP;
 const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
@@ -22,7 +22,7 @@ class Voice{
   }
   reset(s,kind,asset,now,delay){
     this.id=s.id;this.kind=kind;this.asset=asset;this.next=now+Math.round(delay*sampleRate);
-    this.sources.length=0;this.streamGain=1;this.streamLast=0;this.streamStalled=false;this.firstPending=true;this.g=0;this.w=0;this.goal=0;this.wet=0;
+    this.sources.length=0;this.streamGain=1;this.streamLast=0;this.streamStalled=false;this.streamRecovering=false;this.streamFadeAt=0;this.streamFadeFrom=0;this.firstPending=true;this.g=0;this.w=0;this.goal=0;this.wet=0;
     this.history.fill(0);this.filter.fill(0);this.target.fill(0);
     this.filterMoving=true;this.lastAz=NaN;this.lastR=NaN;this.lastFilter=-Infinity;this.meter=0;this.tailBlocks=0;this.retired=false;this.retireAt=Infinity;
     return this;
@@ -85,7 +85,7 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
   acquireVoice(p,kind,asset,delay){
     let v=this.voicePool.pop();
     if(!v){v=new Voice(null,null,null,0,this.n,.025,this.wasm?.voiceStorage());this.voiceAllocations++;}
-    return v.reset(p,kind,asset,this.frames,delay);
+    if(this.stream)this.stream.nextRefresh=0;return v.reset(p,kind,asset,this.frames,delay);
   }
   releaseVoice(v){
     v.sources.length=0;v.asset=null;v.id=null;
@@ -109,7 +109,7 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     for(const v of voices){
       const asset=assignments.get(v.id);
       if(!asset||asset.url===v.asset.url)continue;
-      v.asset=asset;v.streamGain=1;v.streamLast=0;v.streamStalled=false;v.sources.length=0;v.history.fill(0);v.tailBlocks=0;
+      v.asset=asset;v.streamGain=1;v.streamLast=0;v.streamStalled=false;v.streamRecovering=false;v.streamFadeAt=0;v.streamFadeFrom=0;v.sources.length=0;v.history.fill(0);v.tailBlocks=0;
       v.next=v.firstPending?Math.max(v.next,base):base; // Reuse the positioned voice and its HRTF, not the previous sources.
     }
     for(const v of this.retiring)this.releaseVoice(v);
@@ -214,39 +214,27 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     const n=this.n,h=v.history,asset=v.asset.pcm,streamed=Boolean(this.stream),len=streamed?v.asset.length:asset.length,step=v.asset.rate/sampleRate;
     h.copyWithin(0,B);let power=0,nonzero=false;
     const fadeFrames=Math.min(FADE*sampleRate,len/step/4);
+    const pcmBlock=streamed?this.stream.renderPCM(v,base,B,Math.max(1,fadeFrames),this):null;
     for(let i=0;i<B;i++){
-      const f=base+i;
-      if(!v.retired&&f>=v.next){
-        v.sources.push(f);v.firstPending=false;this.events++;
-        if(this.firstSound===null||f<this.firstSound)this.firstSound=f;
-        const d=len/step;v.next=f+Math.max(1,Math.round(v.kind==='long'?d*random(this.cfg.longRepeatMin,this.cfg.longRepeatMax):d+random(this.cfg.shortGapMin,this.cfg.shortGapMax)*sampleRate));
-      }
-      let x=0,missing=false;
-      for(let j=v.sources.length-1;j>=0;j--){
-        const age=f-v.sources[j],pos=age*step;if(pos>=len){
-          // Preserve accumulation order, without splice's result array.
-          for(let k=j+1;k<v.sources.length;k++)v.sources[k-1]=v.sources[k];
-          v.sources.length--;continue;
+      let x;
+      if(streamed)x=pcmBlock[i];
+      else{
+        const f=base+i;
+        if(!v.retired&&f>=v.next){
+          v.sources.push(f);v.firstPending=false;this.events++;
+          if(this.firstSound===null||f<this.firstSound)this.firstSound=f;
+          const d=len/step;v.next=f+Math.max(1,Math.round(v.kind==='long'?d*random(this.cfg.longRepeatMin,this.cfg.longRepeatMax):d+random(this.cfg.shortGapMin,this.cfg.shortGapMax)*sampleRate));
         }
-        if(age<0)continue;const k=Math.floor(pos),t=pos-k;
-        const env=clamp(Math.min(age,(len-pos)/step)/Math.max(1,fadeFrames));
-        if(streamed){
-          const a=SatellitePCMStream.sample(v.asset,k),b=t===0?0:SatellitePCMStream.sample(v.asset,k+1);
-          if(Number.isNaN(a)||Number.isNaN(b)){missing=true;continue;}
-          x+=(a*(1-t)+b*t)*env;
-        }else x+=(asset[k]*(1-t)+(asset[k+1]||0)*t)*env;
-      }
-      if(streamed){
-        // A storage interruption must not generate an abrupt step. Ramp
-        // the last actual sample to silence, then back in on recovery.
-        if(missing){
-          this.stream.missingFrames++;
-          if(!v.streamStalled){v.streamStalled=true;v.streamGain=1;}
-          x=v.streamLast*v.streamGain;v.streamGain=Math.max(0,v.streamGain-1/128);
-        }else{
-          if(v.streamStalled){v.streamStalled=false;v.streamGain=0;}
-          if(v.streamGain<1){x*=v.streamGain;v.streamGain=Math.min(1,v.streamGain+1/128);}
-          v.streamLast=x;
+        x=0;
+        for(let j=v.sources.length-1;j>=0;j--){
+          const age=f-v.sources[j],pos=age*step;if(pos>=len){
+            // Preserve accumulation order, without splice's result array.
+            for(let k=j+1;k<v.sources.length;k++)v.sources[k-1]=v.sources[k];
+            v.sources.length--;continue;
+          }
+          if(age<0)continue;const k=Math.floor(pos),t=pos-k;
+          const env=clamp(Math.min(age,(len-pos)/step)/Math.max(1,fadeFrames));
+          x+=(asset[k]*(1-t)+(asset[k+1]||0)*t)*env;
         }
       }
       h[n-B+i]=x;if(x!==0)nonzero=true;
