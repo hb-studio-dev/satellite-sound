@@ -35,6 +35,11 @@ class SatelliteBackgroundProcessor extends RendererBase{
   constructor(options){
     super(options);this.cfg=options.processorOptions.config;this.buffered=Boolean(options.processorOptions.buffered);
     this.blockSize=BLOCK_CHOICES.includes(options.processorOptions.blockSize)?options.processorOptions.blockSize:128;this.quantumSize=0;
+    this.staggered=Boolean(options.processorOptions.staggered)&&!this.buffered&&this.blockSize>128;
+    // Ping-pong across one internal block: always play the previous complete
+    // mix while computing the next mix in small, bounded voice groups.
+    this.staggerRead=this.staggered?Array.from({length:4},()=>new Float32Array(this.blockSize)):null;
+    this.staggerVoices=[];this.staggerIndex=0;this.staggerSlices=0;this.staggerMaxVoices=0;this.staggerBlocks=0;
     this.orbitBatch=48*this.blockSize/128;this.orbitBudget=.55*this.blockSize/128;
     this.orbitDeferrals=0;this.orbitMaxMs=0;this.controlMaxMs=0;this.dspMaxMs=0;
     this.curves=globalThis.SatelliteConfig.curves(this.cfg);
@@ -87,8 +92,8 @@ class SatelliteBackgroundProcessor extends RendererBase{
           }
         };
       }
-      else if(m.type==='start'){this.engineToken=m.token??0;this.fallbackStart=Boolean(m.fallback);this.fallbackReadySent=false;this.fallbackEntryUntil=this.frames+sampleRate*2;if(m.fallback)this.nextPass=0;this.blockAt=0;this.remap=null;this.running=true;this.clearVoices();this.blocked.clear();this.firstSound=null;this.nextControl=this.frames;this.lastWall=0;this.maxGap=0;this.gaps=0;this.renderCount=0;this.renderTotalMs=0;this.renderMaxMs=0;this.overBudget=0;this.lateGaps=0;this.orbitDeferrals=0;this.orbitMaxMs=0;this.controlMaxMs=0;this.dspMaxMs=0;this.epoch=Date.now()-this.frames/sampleRate*1000;}
-      else if(m.type==='stop'){this.remap=null;this.running=false;this.clearVoices();this.blocked.clear();this.dryL.fill(0);this.dryR.fill(0);this.wetL.fill(0);this.wetR.fill(0);this.port.postMessage({type:'pcm-status',pcm:this.pcmStats()});}
+      else if(m.type==='start'){this.engineToken=m.token??0;this.fallbackStart=Boolean(m.fallback);this.fallbackReadySent=false;this.fallbackEntryUntil=this.frames+sampleRate*2;if(m.fallback)this.nextPass=0;this.blockAt=0;this.remap=null;this.running=true;this.clearVoices();this.resetStagger();this.blocked.clear();this.firstSound=null;this.nextControl=this.frames;this.lastWall=0;this.maxGap=0;this.gaps=0;this.renderCount=0;this.renderTotalMs=0;this.renderMaxMs=0;this.overBudget=0;this.lateGaps=0;this.orbitDeferrals=0;this.orbitMaxMs=0;this.controlMaxMs=0;this.dspMaxMs=0;this.epoch=Date.now()-this.frames/sampleRate*1000;}
+      else if(m.type==='stop'){this.remap=null;this.running=false;this.clearVoices();this.resetStagger();this.blocked.clear();this.dryL.fill(0);this.dryR.fill(0);this.wetL.fill(0);this.wetR.fill(0);this.port.postMessage({type:'pcm-status',pcm:this.pcmStats()});}
       else if(m.type==='visibility'){this.visible=m.visible;if(this.visible)this.report();}
       else if(m.type==='snapshot')this.report(m.id);
     }catch(e){this.port.postMessage({type:'error',message:String(e)});}};
@@ -140,7 +145,7 @@ class SatelliteBackgroundProcessor extends RendererBase{
       orbitAgeMs:this.lastOrbitMs===null?null:Math.max(0,Date.now()-this.lastOrbitMs),
       renderCount:this.renderCount,renderMeanMs:this.renderCount?this.renderTotalMs/this.renderCount:0,
       renderMaxMs:this.renderMaxMs,overBudget:this.overBudget,lateGaps:this.lateGaps,
-      blockSize:this.blockSize,fftSize:this.n,renderQuantumSize:this.quantumSize,
+      blockSize:this.blockSize,fftSize:this.n,renderQuantumSize:this.quantumSize,staggeredDSP:this.staggered,internalLatencyMs:this.staggered?1000*this.blockSize/sampleRate:0,staggeredBlocks:this.staggerBlocks,staggeredSlices:this.staggerSlices,maxVoicesPerSlice:this.staggerMaxVoices,
       orbitDeferrals:this.orbitDeferrals,orbitMaxMs:this.orbitMaxMs,controlMaxMs:this.controlMaxMs,dspMaxMs:this.dspMaxMs,
       pcm:this.pcmStats(),bufferedProducer:this.buffered,timingClock:globalThis.performance?.now?'performance.now':'Date.now'});
   }
@@ -339,17 +344,25 @@ class SatelliteBackgroundProcessor extends RendererBase{
       }
     }
   }
-  renderBlock(base,now){
+  resetStagger(){
+    if(!this.staggered)return;
+    this.blockAt=0;this.staggerVoices.length=0;this.staggerIndex=0;
+    this.staggerBlocks=this.staggerSlices=this.staggerMaxVoices=0;
+    for(const channel of this.staggerRead)channel.fill(0);
+  }
+  beginRenderBlock(base,now){
     this.dryL.fill(0);this.dryR.fill(0);this.wetL.fill(0);this.wetR.fill(0);
-    if(!this.running||!this.bank)return;
+    if(!this.running||!this.bank)return false;
     const begin=monotonic();
     if(this.frames>=this.nextControl){this.control(now);this.stream?.update(this.voices.values(),this.retiring,this.frames);this.nextControl+=Math.round(sampleRate*UPDATE);this.controlMaxMs=Math.max(this.controlMaxMs,monotonic()-begin);}
-    const dspBegin=monotonic();
     const remap=this.remap;
     if(remap&&base>=remap.change&&!remap.applied){this.applyRemap(base);this.stream?.refresh(this.voices.values(),this.retiring,this.frames);remap.applied=true;}
     if(remap&&base>=remap.end){this.remap=null;this.port.postMessage({type:'remap-done'});}
-    for(const v of this.voices.values())this.renderVoice(v,base);
-    for(let j=this.retiring.length-1;j>=0;j--){const v=this.retiring[j];if(base>=v.retireAt){this.releaseVoice(v);for(let k=j+1;k<this.retiring.length;k++)this.retiring[k-1]=this.retiring[k];this.retiring.length--;continue;}this.renderVoice(v,base);}
+    this.blockRemap=remap;
+    return true;
+  }
+  finishRenderBlock(base){
+    const remap=this.blockRemap;
     for(let i=0;i<this.blockSize;i++){
       const fade=this.fallbackStart ? .1 : this.cfg.masterFadeIn;
       let f=this.firstSound===null?0:fade===0?1:clamp((base+i-this.firstSound)/(fade*sampleRate));
@@ -360,13 +373,60 @@ class SatelliteBackgroundProcessor extends RendererBase{
       this.dryL[i]*=f;this.dryR[i]*=f;this.wetL[i]*=f;this.wetR[i]*=f;
     }
     if(this.fallbackStart&&!this.fallbackReadySent&&this.firstSound!==null){this.fallbackReadySent=true;this.engineChannel?.postMessage({type:'fallback-ready',token:this.engineToken});}
+  }
+  renderOrbit(now,slack){
+    const begin=monotonic();
+    if(slack>=.15){this.advanceOrbit(now,slack);this.orbitMaxMs=Math.max(this.orbitMaxMs,monotonic()-begin);}
+    else if(this.pass||now>=this.nextPass)this.orbitDeferrals++;
+  }
+  renderBlock(base,now){
+    const begin=monotonic();
+    if(!this.beginRenderBlock(base,now))return;
+    const dspBegin=monotonic();
+    for(const v of this.voices.values())this.renderVoice(v,base);
+    for(let j=this.retiring.length-1;j>=0;j--){const v=this.retiring[j];if(base>=v.retireAt){this.releaseVoice(v);for(let k=j+1;k<this.retiring.length;k++)this.retiring[k-1]=this.retiring[k];this.retiring.length--;continue;}this.renderVoice(v,base);}
+    this.finishRenderBlock(base);
     const orbitBegin=monotonic();
     this.dspMaxMs=Math.max(this.dspMaxMs,orbitBegin-dspBegin);
-    // Render the PCM first and reserve 20% of the block deadline for the
-    // browser/native audio graph. A busy block may defer non-audio orbit work.
-    const slack=Math.min(this.orbitBudget,.8*this.blockSize/sampleRate*1000-(orbitBegin-begin));
-    if(slack>=.15){this.advanceOrbit(now,slack);this.orbitMaxMs=Math.max(this.orbitMaxMs,monotonic()-orbitBegin);}
-    else if(this.pass||now>=this.nextPass)this.orbitDeferrals++;
+    this.renderOrbit(now,Math.min(this.orbitBudget,.8*this.blockSize/sampleRate*1000-(orbitBegin-begin)));
+  }
+  beginStaggerBlock(base,now){
+    this.staggerBase=base;this.staggerIndex=0;
+    const list=this.staggerVoices;list.length=0;
+    this.staggerValid=this.beginRenderBlock(base,now);
+    if(!this.staggerValid)return;
+    for(const v of this.voices.values())list.push(v);
+    for(let j=this.retiring.length-1;j>=0;j--){
+      const v=this.retiring[j];
+      if(base>=v.retireAt){this.releaseVoice(v);for(let k=j+1;k<this.retiring.length;k++)this.retiring[k-1]=this.retiring[k];this.retiring.length--;}
+      else list.push(v);
+    }
+  }
+  // Each voice still produces a complete, linear-convolution block. Spread
+  // voices over callback-sized slices, keeping exactly the original summation
+  // order and publishing only complete blocks. No dropped or partial mix.
+  renderStaggered(a,b,now,begin,budget){
+    const B=this.blockSize,R=this.staggerRead,list=this.staggerVoices;
+    for(let out=0;out<a[0].length;){
+      if(this.blockAt===0)this.beginStaggerBlock(this.frames,now);
+      const start=this.blockAt,count=Math.min(a[0].length-out,B-start),end=start+count;
+      const upto=Math.ceil(list.length*end/B),dspBegin=monotonic();
+      this.staggerMaxVoices=Math.max(this.staggerMaxVoices,upto-this.staggerIndex);
+      while(this.staggerIndex<upto)this.renderVoice(list[this.staggerIndex++],this.staggerBase);
+      for(let i=0;i<count;i++){
+        const k=start+i,j=out+i;
+        a[0][j]=R[0][k];if(a[1])a[1][j]=R[1][k];
+        if(b?.[0])b[0][j]=R[2][k];if(b?.[1])b[1][j]=R[3][k];
+      }
+      if(end===B){
+        if(this.staggerValid)this.finishRenderBlock(this.staggerBase);
+        R[0].set(this.dryL);R[1].set(this.dryR);R[2].set(this.wetL);R[3].set(this.wetR);
+        this.staggerBlocks++;list.length=0;
+      }
+      this.staggerSlices++;this.dspMaxMs=Math.max(this.dspMaxMs,monotonic()-dspBegin);
+      this.frames+=count;out+=count;this.blockAt=end%B;
+    }
+    this.renderOrbit(now,Math.min(.55*this.quantumSize/128,.8*budget-(monotonic()-begin)));
   }
   process(inputs,outputs){
     const a=outputs[0],b=outputs[1];if(!a?.[0])return true;
@@ -378,9 +438,9 @@ class SatelliteBackgroundProcessor extends RendererBase{
     }
     const begin=monotonic(),now=Date.now(),budget=this.quantumSize/sampleRate*1000;
     if(this.running&&this.lastWall){const gap=now-this.lastWall;this.maxGap=Math.max(gap,this.maxGap);if(gap>500)this.gaps++;if(gap>Math.max(10,2*budget))this.lateGaps++;}this.lastWall=this.running?now:0;
-    // Use the larger internal block only after the context reports a
-    // compatible quantum. Older browsers retain the 128-frame path.
-    for(let i=0;i<a[0].length;i++){
+    // The opt-in staggered path is independent of the native render quantum.
+    if(this.staggered)this.renderStaggered(a,b,now,begin,budget);
+    else for(let i=0;i<a[0].length;i++){
       if(this.blockAt===0)this.renderBlock(this.frames,this.buffered?this.epoch+this.frames/sampleRate*1000:now);
       const k=this.blockAt;a[0][i]=this.dryL[k];if(a[1])a[1][i]=this.dryR[k];
       if(b?.[0])b[0][i]=this.wetL[k];if(b?.[1])b[1][i]=this.wetR[k];

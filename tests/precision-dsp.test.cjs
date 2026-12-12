@@ -14,11 +14,11 @@ test('WASM FFT matches reference Float32 bits at all supported common rates',()=
   }
 });
 const source=fs.readFileSync(__dirname+'/../background-processor.js','utf8').replace(/^import .*;$/gm,'');
-function processor(dsp='auto',enable=true,sourceCode=source,assetCount=0,blockSize=128){
+function processor(dsp='auto',enable=true,sourceCode=source,assetCount=0,blockSize=128,staggered=false){
   let P;const scope={sampleRate:48000,SatelliteConfig,SatelliteDSP,SatelliteOrbits,SatelliteTelescope,SatelliteWasmFFT:enable?SatelliteWasmFFT:undefined,
     registerProcessor:(name,p)=>P=p,AudioWorkletProcessor:class{constructor(){this.port={postMessage(){}};}},Float32Array,Math};
   vm.createContext(scope);vm.runInContext(sourceCode,scope);
-  const V=vm.runInContext('Voice',scope);return {p:new P({processorOptions:{config,dsp,assetCount,blockSize}}),V};
+  const V=vm.runInContext('Voice',scope);return {p:new P({processorOptions:{config,dsp,assetCount,blockSize,staggered}}),V};
 }
 global.window={SatelliteSoundConfig:config};require('../sound.js');
 const hrtf=JSON.parse(fs.readFileSync(__dirname+'/../audio/ku100.json','utf8'));
@@ -180,4 +180,37 @@ test('SIMD FFT supports all common sample rates and matches scalar complex FFT',
     w.fast.fft(n,1,0,w.stride,4*w.stride,5*w.stride,6*w.stride);
     for(let i=0;i<n;i++){assert.ok(Math.abs(w.re[i]-h[i])<1e-6);assert.ok(Math.abs(w.im[i])<1e-6);}
   }
+});
+
+
+for(const B of [640,1664])test('staggered '+B+'-frame DSP matches the complete reference mix, delayed by exactly one block',()=>{
+  const a=processor('auto',true,source,16,B),b=processor('auto',true,source,16,B,true);
+  const voices=13,keys=['dryL','dryR','wetL','wetR'];
+  for(const {p,V} of [a,b]){
+    p.running=true;p.bank=true;p.firstSound=0;p.nextControl=Infinity;p.nextPass=Infinity;
+    for(let i=0;i<voices;i++){
+      const v=voice(p,V,filterAt(p.n,23+i*19,.72),p.wasm.voiceStorage());
+      v.id='v'+i;v.sources=[0,i*23];v.goal=.2+i*.025;v.wet=.1+i*.04;p.voices.set(v.id,v);
+    }
+  }
+  const Q=128,blocks=10,expected=keys.map(()=>new Float32Array(blocks*B));
+  for(let k=0;k<blocks;k++){
+    a.p.frames=k*B;
+    if(k===4)for(const v of a.p.voices.values()){v.goal=.3;v.wet=.1;}
+    a.p.renderBlock(k*B,0);
+    for(let ch=0;ch<4;ch++)expected[ch].set(a.p[keys[ch]],k*B);
+  }
+  const actual=keys.map(()=>new Float32Array((blocks+1)*B)),out=[[new Float32Array(Q),new Float32Array(Q)],[new Float32Array(Q),new Float32Array(Q)]];
+  for(let f=0;f<actual[0].length;f+=Q){
+    if(f===4*B)for(const v of b.p.voices.values()){v.goal=.3;v.wet=.1;}
+    b.p.process([],out);for(let ch=0;ch<4;ch++)actual[ch].set(out.flat()[ch],f);
+  }
+  for(let ch=0;ch<4;ch++){
+    assert.ok(actual[ch].subarray(0,B).every(x=>x===0));
+    exact(actual[ch].subarray(B),expected[ch]);
+  }
+  assert.equal(b.p.staggerMaxVoices,Math.ceil(voices*Q/B));assert.equal(b.p.staggerBlocks,blocks+1);
+  assert.equal(b.p.quantumSize,Q);
+  b.p.port.onmessage({data:{type:'stop'}});b.p.process([],out);
+  assert.ok(out.flat().every(c=>c.every(x=>x===0)));
 });

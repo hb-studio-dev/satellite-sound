@@ -166,3 +166,10 @@ OSによるAudioContext自体の停止はこの変更だけで防げるとは限
 ### 音声出力経路の切り分け
 `?outputTest=1` は衛星データ・描画・音源キャッシュ・空間処理なしの220Hz低音量テストです。Native oscillator / Native looped PCM / AudioWorklet oscillator / 約256msまたは約5秒のWorker PCMを同一端末で比較します。Nativeの2方式にAudioWorkletは接続しません。
 本体の `?view=sky&debug=1&audioEngine=buffered&radar=off&reverb=off&outputProbe=1` は本体の描画・リバーブを切り、最終出力の診断を追加する比較用です。outputProbeはデバッグ時のみ有効で、実際のWeb Audio出力前のフレーム連続性と呼び出し間隔を測ります。壁時計の間隔はバッチ処理でも長くなるため、ネイティブ音声デバイスのアンダーラン回数とは区別してください。
+
+### Realtime SIMD: 内部DSPブロックの分散処理
+通常の `?view=sky&debug=1&audioEngine=realtime` は従来の挙動です。
+比較用 `&realtimeBlock=640` または `&realtimeBlock=1664` はブラウザのrender quantumとは独立して内部DSPブロックを大きくします。FFTはそれぞれ1024/2048点（48kHz）、KU100の384サンプルのIRは維持します。
+内部ブロック1個分の追加遅延（13.3/34.7ms）で、音声スレッド内の各コールバックに衛星ごとのFFTを分散し、完全なミックスだけを再生します。Workerによる数秒の先読み方式ではありません。通常の本番・自動モードの設定値は変更していません。
+ログの `staggeredDSP`、`internalLatencyMs`、`maxVoicesPerSlice`、`staggeredBlocks`、`staggeredSlices` と `renderMeanMs`、`renderMaxMs`、`overBudget` を比較します。
+同一内部ブロックの従来レンダラーと1ブロック遅延後の4ch（dry/wet stereo）をビット一致で検証しています。動的HRTFの更新粒度は内部ブロックに従うため128方式との時間変化の完全な一致までは保証しません。実機の聴感、位置更新やOSの音声デッドラインは別途検証が必要です。

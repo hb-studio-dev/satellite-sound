@@ -161,3 +161,11 @@ test('debug reverb bypass preserves the wet output without a duplicate connectio
   e.normalCalls=0;e.bypassReverb=false;e.resetReverb();assert.equal(e.normalCalls,1);
   e.bypassReverb=true;e.resetReverb();e.resetReverb();assert.equal(connects,1);assert.equal(e.normalCalls,1);
 });
+
+test('experimental independent DSP block is debug-only and independent from render quantum hint',()=>{
+  const source=fs.readFileSync(__dirname+'/../background-sound.js','utf8');
+  const code=source.slice(source.indexOf('function realtimeDSPBlock()'),source.indexOf('  function nativePlaybackStats('));
+  for(const [search,expected] of [['?debug=1&realtimeBlock=640',640],['?debug=1&realtimeBlock=1664',1664],['?debug=1&realtimeBlock=1664&quantum=128',1664],['?realtimeBlock=640',0],['?debug=1&realtimeBlock=123',0]]){
+    assert.equal(vm.runInNewContext(code+';realtimeDSPBlock()', {URLSearchParams,location:{search}}),expected);
+  }
+});

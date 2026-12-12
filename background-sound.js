@@ -15,6 +15,11 @@ import './background-pcm-store.js?v=1';
     return {latencyHint:Number.isFinite(ms)&&ms>=20&&ms<=1500?ms/1000:.5,
       renderSizeHint:BLOCK_CHOICES.includes(quantum)?quantum:1664};
   }
+  // Independent internal block, strictly opt-in while Android is tested.
+  function realtimeDSPBlock(){
+    const q=new URLSearchParams(location.search),b=Number(q.get('realtimeBlock'));
+    return q.get('debug')==='1'&&[512,640,1536,1664].includes(b)?b:0;
+  }
   function nativePlaybackStats(ctx){
     try{
       const stats=ctx?.playbackStats;
@@ -84,7 +89,8 @@ import './background-pcm-store.js?v=1';
         'Worker SGP4: '+(t.workerPropagations??0)+' | Server/local blocks: '+(t.serverBlocks??0)+' / '+(t.localBlocks??0),
         'Orbit coverage: '+(t.coverageEnd?new Date(t.coverageEnd).toLocaleTimeString():'unavailable')+' | Age: '+(t.orbitAgeMs??'-')+' ms',
          'Latency hint: '+(this.latencyHint??'-')+' | base: '+((this.ctx?.baseLatency??0)*1000).toFixed(1)+' ms',
-        'Render quantum: '+(this.buffered?(this.bufferStatus?.renderQuantumSize??this.ctx?.renderQuantumSize??'-'):(t.renderQuantumSize??'-'))+' | DSP block: '+(t.blockSize??'-')+' | FFT: '+(t.fftSize??'-'));
+        'Render quantum: '+(this.buffered?(this.bufferStatus?.renderQuantumSize??this.ctx?.renderQuantumSize??'-'):(t.renderQuantumSize??'-'))+' | DSP block: '+(t.blockSize??'-')+' | FFT: '+(t.fftSize??'-'),
+        'Staggered DSP: '+(t.staggeredDSP?'yes, '+t.internalLatencyMs.toFixed(1)+' ms internal latency | max voices/slice '+t.maxVoicesPerSlice:'off'));
       if(this.cacheStats)lines.push('PCM disk: '+(this.cacheStats.bytes/1048576).toFixed(1)+' MiB | cache hits: '+this.cacheStats.hits+'/'+this.cacheStats.files);
       if(this.streamError)lines.push('PCM error: '+this.streamError);
       if(t?.pcm)lines.push('PCM: '+t.pcm.mode+' | '+(t.pcm.pcmBytes/1048576).toFixed(1)+' MiB resident | missing frames: '+(t.pcm.missingSourceFrames??0)+' | delayed starts: '+(t.pcm.delayedStarts??0));
@@ -120,7 +126,7 @@ import './background-pcm-store.js?v=1';
         // A browser that selects a different quantum rebuilds only the bank,
         // never re-decodes audio or uses an incompatible filter bank.
         const AC=window.AudioContext||window.webkitAudioContext;
-        this.bankBlock=this.buffered?(renderingOptions().renderSizeHint):AC&&'renderQuantumSize' in AC.prototype?renderingOptions().renderSizeHint:128;
+        this.bankBlock=this.buffered?renderingOptions().renderSizeHint:realtimeDSPBlock()||(AC&&'renderQuantumSize' in AC.prototype?renderingOptions().renderSizeHint:128);
         this.progress.removeAttribute('value');
         this.bank=await this.buildBank(48000,decoder,message=>{
           this.loading.querySelector('span').textContent=message;
@@ -302,12 +308,13 @@ import './background-pcm-store.js?v=1';
     sendControl(message,transfers=[]){(this.producer||this.worklet.port).postMessage(message,transfers);}
     async setupBackground(){
       const buffered=this.buffered,rate=this.ctx.sampleRate;
-      await this.ctx.audioWorklet.addModule(buffered?'./background-buffered-player.js?v=4':'./background-processor.js?v=pcm-motion-2');
+      await this.ctx.audioWorklet.addModule(buffered?'./background-buffered-player.js?v=4':'./background-processor.js?v=stagger-1');
       const preferred=renderingOptions().renderSizeHint;
-      const block=this.motionBuffer?selectBlock(1536,1536,rate):buffered?selectBlock(preferred,preferred,rate):selectBlock(this.ctx.renderQuantumSize,this.renderSizeHint??preferred,rate);
+      const independent=!buffered&&realtimeDSPBlock();
+      const block=this.motionBuffer?selectBlock(1536,1536,rate):buffered?selectBlock(preferred,preferred,rate):independent||selectBlock(this.ctx.renderQuantumSize,this.renderSizeHint??preferred,rate);
       const bank=rate===48000&&this.bankBlock===block&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx,undefined,block);
       const dsp=new URLSearchParams(location.search).get('dsp');
-      const processorOptions={config:CFG,assetCount:this.assets.length,blockSize:block,dsp:['js','reference','scalar'].includes(dsp)?dsp:'auto'};
+      const processorOptions={config:CFG,assetCount:this.assets.length,blockSize:block,staggered:Boolean(independent),dsp:['js','reference','scalar'].includes(dsp)?dsp:'auto'};
       const chunk=this.motionBuffer?1536:8192,seconds=this.motionBuffer ? .256 : this.bufferSeconds,capacity=Math.max(2,Math.floor(this.motionBuffer?seconds*rate/chunk+.00001:Math.ceil(seconds*rate/chunk))),prefill=this.motionBuffer?Math.max(chunk,Math.floor(capacity*.8)*chunk):Math.ceil(this.bufferSeconds*.8*rate/chunk)*chunk;
       const node=new AudioWorkletNode(this.ctx,buffered?'satellite-buffered-player':'satellite-background',{
         numberOfInputs:0,numberOfOutputs:buffered&&!this.motionBuffer?1:2,outputChannelCount:buffered&&!this.motionBuffer?[2]:[2,2],
