@@ -39,6 +39,7 @@ import './background-pcm-store.js?v=1';
       if(this.cacheStats)lines.push('PCM cache: '+this.cacheStats.hits+' hits / '+this.cacheStats.files+' files | '+(this.cacheStats.bytes/1048576).toFixed(1)+' MiB on disk');
       if(this.streamError)lines.push('PCM cache/reader: '+this.streamError);
       if(t?.pcm)lines.push('PCM: '+t.pcm.mode+' | '+(t.pcm.pcmBytes/1048576).toFixed(1)+' MiB resident'+(t.pcm.mode==='stream'?' | peak '+(t.pcm.peakPcmBytes/1048576).toFixed(1)+' MiB | missing frames '+t.pcm.missingSourceFrames+' | read errors '+t.pcm.readErrors:''));
+      if(t?.pcm?.mode==='stream')lines.push('PCM stalls: '+(t.pcm.stallEvents??0)+' | stalled blocks: '+(t.pcm.stalledBlocks??0)+' | delayed start blocks: '+(t.pcm.delayedStarts??0));
       if(i)lines.push('—— Last hidden interval ——','Hidden: '+((i.show-i.hide)/1000).toFixed(1)+' s',i.result||'Waiting for fresh worklet report…');
       this.debugText.textContent=lines.join('\n');
     }
@@ -176,7 +177,7 @@ import './background-pcm-store.js?v=1';
       return bank;
     }
     async setupBackground(){
-      await this.ctx.audioWorklet.addModule('./background-main-processor.js?v=pcm-stream-2');
+      await this.ctx.audioWorklet.addModule('./background-main-processor.js?v=pcm-stable-1');
       const rate=this.ctx.sampleRate;
       const bank=rate===48000&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx);
       const node=new AudioWorkletNode(this.ctx,'satellite-main-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2],processorOptions:{config:CFG,assetCount:this.assets.length,dsp:new URLSearchParams(location.search).get('dsp')==='js'?'js':'auto'}});
