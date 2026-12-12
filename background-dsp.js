@@ -19,6 +19,22 @@
       if(inv)for(let i=0;i<n;i++){re[i]/=n;im[i]/=n;}
     }
   }
+  // Real-input FFT from the N/2 transform of even/odd samples.
+  function reconstructReal(n,a,b,cos,sin,re,im){
+    const m=n/2;re[0]=a[0]+b[0];re[m]=a[0]-b[0];im[0]=im[m]=0;
+    for(let k=1;k<m;k++){
+      const j=m-k,er=(a[k]+a[j])*.5,ei=(b[k]-b[j])*.5,
+        or=(b[k]+b[j])*.5,oi=(a[j]-a[k])*.5,c=cos[k],s=sin[k];
+      const r=er+c*or+s*oi,t=ei+c*oi-s*or;
+      re[k]=re[n-k]=r;im[k]=t;im[n-k]=-t;
+    }
+  }
+  function packStereo(n,re,im,filter,rr,ii){
+    for(let k=0;k<n;k++){
+      const a=filter[k]-filter[3*n+k],b=filter[n+k]+filter[2*n+k],r=re[k],t=im[k];
+      rr[k]=r*a-t*b;ii[k]=r*b+t*a;
+    }
+  }
   function shuffle(pool){
     for(let i=pool.length-1;i>0;i--){
       const j=Math.floor(Math.random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]];
@@ -49,6 +65,15 @@
     }
     return result;
   }
-  g.SatelliteDSP={FFT,BLOCK:128,AZ_STEP:10,R_STEPS:8,remapAssignments,
-    fftSize(rate){let n=128;while(n<Math.ceil(384*rate/48000)+127)n*=2;return n;}};
+  // Preserve the full 384-sample (48 kHz) impulse response and enough
+  // overlap for linear convolution, whichever render quantum is selected.
+  // Overlap-save is most efficient near the end of a power-of-two FFT's
+  // available output span. 1664 + 383 fits in FFT 2048 at 48 kHz.
+  const BLOCK_CHOICES=[1664,1536,640,512,128];
+  function selectBlock(quantum,preferred=1664,rate=48000){
+    if(!Number.isSafeInteger(quantum)||quantum<=0)return 128;
+    return BLOCK_CHOICES.find(b=>b<=preferred&&b<=rate*.05&&quantum%b===0)??128;
+  }
+  g.SatelliteDSP={FFT,reconstructReal,packStereo,BLOCK:128,BLOCK_CHOICES,AZ_STEP:10,R_STEPS:8,remapAssignments,selectBlock,
+    fftSize(rate,block=128){let n=128;while(n<Math.ceil(384*rate/48000)+block-1)n*=2;return n;}};
 })(globalThis);

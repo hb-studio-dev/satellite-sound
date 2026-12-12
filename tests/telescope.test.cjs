@@ -237,3 +237,30 @@ test('near-vertical top edge cannot anchor relative heading; later valid tilt or
   assert.equal(absolute.compass.telescopeEnabled,true);
   vector(absolute.compass.pose().forward,basis(quaternion(47,90,35)).forward);
 });
+
+test('repeated pose events do not rewrite mode attributes or provoke forced audio sync',async()=>{
+  const a=mock();await a.telescope.events.click();a.event({});
+  let writes=0;for(const b of [a.button,a.telescope]){
+    const old=b.setAttribute;b.setAttribute=function(...args){writes++;old.apply(this,args);};
+  }
+  for(let i=0;i<120;i++)a.event({beta:65+i/10});
+  assert.equal(writes,0);assert.ok(a.compass.telescopeEnabled);
+});
+test('conservative radar cache preserves all visible ECF points during turns and extrapolation',()=>{
+  const {preparePair,ConeCache,virtualFrame}=SatelliteTelescope,cache=new ConeCache(),pairs=[];
+  // Deterministic points spanning Earth; include very near and far orbits.
+  for(let i=0;i<2000;i++){
+    const z=2*(i+.5)/2000-1,r=6500+(i%7)*5000,phi=i*2.399963229728653;
+    const a={x:r*Math.sqrt(1-z*z)*Math.cos(phi),y:r*Math.sqrt(1-z*z)*Math.sin(phi),z:r*z};
+    const p={a,b:{x:a.x+7*Math.sin(phi),y:a.y+7*Math.cos(phi),z:a.z+3}};preparePair(p);pairs.push(p);
+  }
+  for(let alpha=0;alpha<360;alpha+=3){
+    const frame=virtualFrame(basis(quaternion(alpha,95,2)),{latitude:.8,longitude:1.2,height:.05}),half=29,minDot=Math.cos(half*Math.PI/180);
+    const found=cache.get(pairs,1,frame,half);assert.ok(found.length<pairs.length/2);
+    const have=new Set(found);
+    for(const t of [0,.5,1,2,3])for(const p of pairs){
+      const {a,b}=p,[ox,oy,oz]=frame.origin;
+      if(inside(a.x+(b.x-a.x)*t-ox,a.y+(b.y-a.y)*t-oy,a.z+(b.z-a.z)*t-oz,frame,minDot))assert.ok(have.has(p));
+    }
+  }
+});

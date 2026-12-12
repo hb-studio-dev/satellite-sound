@@ -22,9 +22,11 @@
         if(this.telescopeRequested&&!this.poseTarget)return;
         const first=!this.hasReading;
         if(first){this.angle=this.target;this.hasReading=true;}
-        this.pending=false;this.enabled=true;this.button.setAttribute('aria-pressed','true');
-        this.report('');clearTimeout(this.timeout);
-        if(this.telescopeRequested)this.setTelescopeActive(true);
+        const entering=!this.enabled||this.pending||this.telescopeRequested&&!this.telescopeEnabled;
+        this.pending=false;
+        if(!this.enabled){this.enabled=true;this.button.setAttribute('aria-pressed','true');}
+        if(entering){this.report('');clearTimeout(this.timeout);}
+        if(this.telescopeRequested&&!this.telescopeEnabled)this.setTelescopeActive(true);
         if(first)this.onSuccess();
       };
       this.onScreen=()=>{if(this.enabled)this.updateTarget();};

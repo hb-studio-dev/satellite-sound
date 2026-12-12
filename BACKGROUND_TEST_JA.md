@@ -51,6 +51,76 @@ Node.jsでのテストはAudioWorkletの処理を模擬し、実際のカタロ�
 - 診断パネルの `DSP: WASM DSP`、`Voice pool`、`Extra voice allocations` で稼働状況を確認できます。`&dsp=js` はDSP全体のJavaScriptフォールバックを選択します。
 - WASMメモリ常駐のフィルター、複数音源の重なり、44.1kHz音源の補間、ゲイン・リバーブ量の変化をJavaScript版とビット単位で照合します。実機での音飛び改善度は別途確認してください。
 
+### 軌道予測WorkerとAndroidの音声遅延（更新）
+
+- SGP4を実行するのはサーバーまたは専用Workerのみです。描画とAudioWorkletは同じ地球固定座標の予測ブロックを利用します。音声側の `propagations` は常に0で、Workerの計算回数は `workerPropagations` として別に記録されます。
+- サーバーの予測期間は24時間。端末では現在から約1.5〜2時間分を先読みします。期限切れ・取得失敗時にはWorkerが同じ60秒サンプリング・三次補間形式で直近の短いブロックを生成し、その後約1時間先まで順次補充します。新しいCSVが届いた場合は古いカタログのブロックを破棄します。
+- バックグラウンドではAudioWorkletは保持済みのブロックから自律して位置更新・音生成します。OSがWorkerやページを停止して予測の範囲を超えた場合は、音声を止めたりSGP4を音声スレッドで再実行したりせず最後の位置を保持します。復帰後に新しいブロックで更新を再開します。ブラウザによる無期限のバックグラウンド動作は保証できません。
+- AndroidではAudioContextの `latencyHint: 'playback'` を使用します。実際のバッファはブラウザが決めるため、`baseLatency` / `outputLatency` を確認してください。サンプリングレート、HRTF、FFT、音源数は変更しません。
+- `?view=sky&debug=1` で `renderMeanMs`, `renderMaxMs`, `overBudget`, `renderCount`, `lateGaps` を表示します。処理期限はコールバックの実フレーム数 / sampleRate から算出します。`timingClock` が Date.now の場合は時計の分解能に注意してください。これらはWorklet側の処理時間と間隔であり、OSの実際のunderrun回数ではありません。リバーブなど別ノードの処理時間も含まれません。
+- LINE内ブラウザとChromeで、同じ場所・設定で再生してCopy reportを比較してください。
+
+### アンビエント再生向けの長いバッファ（追加）
+
+- 音の即時応答より再生効率を優先し、AudioContextに `latencyHint: 0.5`（500ms）と `renderSizeHint: 1664` を要求します。Androidに限らず使用します。実際の遅延・レンダー量子はブラウザが決定します。
+- 実際のレンダー量子が1664（またはその倍数）であれば、48kHzで1664サンプル（34.7ms）の内部DSPブロック、FFT 2048、毎秒約28.85ブロックを使用します。対応する量子に応じて1536/640/512/128も選択可能です。1664の要求を拒否するブラウザでは512を試し、固定128フレームのブラウザでは従来の128ブロックに戻します。128フレームのコールバックに大きな計算バーストを集中させません。
+- 48kHz、KU100のHRTF、FIR長、64bit中間演算、全音源数は維持します。可変フィルターの更新粒度はブロックに合わせて変わりますが、平滑化の時定数は同じです。軌道走査の予算もブロックサイズに合わせます。
+- 音源と出力のサンプルレートが一致する場合はPCMの読み出しで不要な線形補間を省略します。発音予定まで無音のボイスはPCM生成ループを省き、ゲイン・リバーブの状態と過去のFIR残響を維持します。異なるレートの補間はそのまま残します。
+- 診断モードでは `blockSize`, `fftSize`, `renderQuantumSize`, `renderSizeHint`, `baseLatency`, `outputLatency` を確認できます。比較用に `?view=sky&debug=1&latencyMs=1000&quantum=640` と指定できます（遅延20〜1500ms、量子128/512/640/1536/1664）。ブラウザの未対応・指定拒否時には安全な量子へ戻ります。
+- 20同時ボイスのローカルDSPベンチマークでは、1秒分の音声生成に128ブロックで約324ms、512で約182ms、1664で約143msかかりました。実機の性能やOSの出力バッファを測った値ではありません。大ブロック未対応時はこのFFT削減効果が得られません。定常HRTFの1664対128の最大絶対差は約1.05e-7（Float32丸め誤差程度）です。
+
+### 周期的な音切れの対策と比較
+
+- 描画用約1.7万衛星の位置サンプルおよび補間ペアを、毎秒の境界で一括構築せず、前の秒から描画フレーム単位（最大2048件、目安2ms）で先読みします。完成したペアだけ交換し、以前のサンプルとペアの領域を再利用します。
+- AudioWorklet内ではPCM生成を先に行い、残り時間に応じて位置走査を小分けに進めます。重いブロックでは走査のみ延期し、音声品質を落としません。
+- 診断ログに `radar.maxSliceMs`, `radar.completedPairs`, `dspMaxMs`, `controlMaxMs`, `orbitMaxMs`, `orbitDeferrals` を追加します。
+- `?view=sky&debug=1&radar=off` は比較専用でレーダー描画と前述の予測サンプル作成を停止します。通常のAudioWorklet音声は維持されます（旧エンジンとの併用は対象外）。
+- `lateGaps` はコールバック間隔の計数です。大きな出力バッファではブラウザが複数のブロックをまとめて処理するため、実際の出力アンダーランを直接表すものではありません。
+
+### ネイティブ音声グラフの切り分け
+
+- `?view=sky&debug=1&radar=off&reverb=off` は診断専用です。HRTFと同時発音数を維持したまま、ウェット信号をミックスへ直接接続してConvolverNodeを実行しません。通常再生のリバーブは変更しません。
+- `?view=sky&debug=1&radar=off&quantum=512` で2のべき乗のレンダー量子を比較できます。実際に選ばれたブロックサイズもログで確認してください。
+- 対応ブラウザでは `AudioContext.playbackStats` の `underrunEvents`（回数）、`underrunDuration`（秒）、`totalDuration`（秒）およびレイテンシを取得します。 `playbackSinceStart` はSound Mode開始時点との差分です。未対応の場合はnullです。コールバック時間だけから実際のアンダーランを断定しません。
+- 診断ログの `reverb` はリバーブの有効状態、IRの実際の長さ、チャンネル数を記録します。
+
+### 数秒先行生成方式（試験エンジン）
+
+- `?view=sky&debug=1&buffered=1` で試験版を有効にします。既存のリアルタイムAudioWorklet版は通常URLで維持します。
+- 専用Workerで衛星位置補間、音源生成、HRTF、ドライ／ウェットミックス、フル長のIR畳み込みを行います。標準のConvolverNodeのRMS正規化係数を適用し、モノ／ステレオ／4ch IRを対応ルートで処理します。IR短縮や発音数制限は行いません。計算順序による小さな丸め誤差はあり得ます。
+- 8192サンプルの完成PCMをMessageChannelでAudioWorkletへ転送し、消費済みのバッファをWorkerへ返却します。SharedArrayBufferやクロスオリジン分離ヘッダーは不要です。デフォルトは約5秒分（30チャンク、48kHzで5.12秒、ステレオ約1.88MiB）の固定プールで、約4秒分の先行生成後に消費を開始します。
+- AudioWorkletはキューからの取り出し、枯渇時の10msフェード、再充填後のフェードインのみ。マスターコンプレッサー、リミッター、音量操作と出力ノードは従来通りです。音像と発音の変化はキューの分だけ遅れます。画面メーターはPCM消費時に対応する値を通知します。
+- `bufferSeconds=10` などで2〜15秒の範囲を比較できます。既定のリアルタイム再生量子は512ですが、内部HRTF処理は1664サンプルを独立して使用します（`quantum` 指定時はその候補を使用）。
+- 診断ログの `buffer` は再生キューの残量、最低残量、実際に消費した音声の時間、アンダーラン回数と秒数を、`producer` は生成済み時間と計算時間を記録します。ブラウザの出力アンダーランは引き続き `playbackStats` で別計測します。
+- 端末やブラウザがバックグラウンドWorkerを完全停止すると、蓄えた音声を使い切った後は消費が止まります。実機検証前は試験版のみとし、バックグラウンドでの連続再生が確認できるまでは従来版を保持します。
+
+### リアルタイムHRTFのFFT最適化と分割リバーブ
+
+- 通常のリアルタイムエンジンおよび先行生成Workerで、HRTFのモノラル入力は実数FFT（N/2点の複素FFT＋スペクトル復元）を使用します。左右の複素スペクトルを一つに合成し、N点の複素逆FFTの実部を左、虚部を右として取り出します。
+- 対応ブラウザではWASM SIMD（f64x2）でFFTバタフライと複素乗算を2並列処理します。非対応ブラウザは実数FFT＋左右統合のスカラー版に自動で戻ります。HRTFフィルター長、サンプルレート、同時発音数、定位設定の変更はありません。演算順序変更による浮動小数点の丸め誤差はあります。
+- `?view=sky&debug=1` で通常の最適化版。ログの `last.dspAlgorithm` は `real-packed-simd` または `real-packed-scalar` です。`&dsp=scalar` はSIMDのみを無効化、`&dsp=reference` は従来の3回FFTのWASM経路、`&dsp=js` は従来のJS経路で比較できます。
+- `?view=sky&debug=1&splitReverb=1` では、従来のフルIRを32,768サンプル（48kHzで約683ms）で分割し、先頭側をネイティブConvolverNodeに、残りを専用Workerの8,192サンプルの分割畳み込みへ送ります。元IR全体の正規化係数を両区間に適用します。後期残響だけを元々のIR時刻までバッファし、直接音・HRTF・初期反射には先行生成による遅延を加えません。
+- 分割リバーブは実機検証前の試験オプションです。無指定は元のフルIRのConvolverNode。対応しない端末や初期化失敗時もネイティブに戻ります。IRが短い場合は分割しません。Workerが遅れた場合は該当する後期残響ブロックだけを破棄し、可能な範囲でフェードして直接音を止めません。バックグラウンドのWorker停止による後期残響欠落には注意してください。
+- 分割リバーブのログは `reverb.processing`（`split` / `native`）、`reverb.late` の `misses`（未着ブロック）、`dropped`（入力転送枯渇）、`stale`（期限切れ）、`maxWorkerMs`（Worker側の最大処理時間）を確認します。Telescope Modeと同時に有効にできます。`buffered=1` では元々Workerで全リバーブを行うため分割オプションは無視します。
+
+### Androidの自動エンジン切り替え
+
+- Androidの通常URLでは、Sound Mode（コンパス・Telescope無効）は約5秒の先行生成、Compass / Telescope Mode（センサー有効）はリアルタイム実数FFT・左右統合・SIMDと分割リバーブを使用します。
+- 再生中にタブを隠すとCompass/Telescopeを解除し、Sound Modeへ移行します。復帰後もSound Modeを維持します。切替時は同じAudioContextとマスター音量を使用し、先行生成側のPCMが準備されるまで旧エンジンを維持した上で、AudioWorklet内で350msのクロスフェードを行います。音源の割り当て・再生位置はエンジン間で共有しないため、切替で音景が変わる場合があります。
+- センサーを頻繁に切り替えてもネットワーク再取得しないよう、両方のエンジンにデコード済みPCMとHRTFを保持します。通常は一方のみ生成します。待機中のリアルタイムDSPは実行しません。音源メモリは増えるため低メモリ端末での計測が必要です。
+- Android以外の通常URLではmainブランチ（1ce0776）の従来音声経路を使います。元のAudioContext設定・128サンプルDSP・FFT・ConvolverNodeを維持するため、`background-main-*.js` に既存の音声実装を隔離しました。
+- `?view=sky&debug=1` の Audio engine 選択で Auto / Main / Buffered / Realtime SIMD + split reverb / Realtime SIMD + native reverb を比較できます。AndroidのAutoからBuffered/Realtimeへの切替はその場で実行し、別のAudioContext設定が必要な切替は再読み込み後にSound Modeを開始します。
+- デバッグコピーでは `requestedEngine`, `activeEngine`, `pendingEngine`, `engineSwitches`, `engineFailure` で自動切替状況を確認できます。WorkerがOSによって完全停止された場合の先読み継続は保証されません。
+
+### Android motion-buffered engine（約256ms）
+
+AndroidのCompass/Telescopeは短いPCMキュー（48kHzでは1536フレーム×8、最大256ms、開始時192ms）を使用します。WorkerでSIMD HRTFを計算し、dry/wetを転送、再生WorkletではPCMの取り出しと表示状態の時刻付けだけを行います。初期反射／後期残響の分離方式を維持します。PCMに姿勢・方位・軌道時刻・メーターを付け、実際の出力クロック（getOutputTimestamp、未対応時は出力レイテンシ推定）で表示することで、先読み生成時点のメーターが未来の音を表示しないようにします。キュー枯渇時は未来の姿勢へ進めません。出力機器のレイテンシは別途発生します。
+
+- Auto: `?view=sky&debug=1`（Android Sound Modeは従来の長い先読み、Compass/Telescopeはmotion）。
+- 短い先読み固定: `?view=sky&debug=1&audioEngine=motion`。
+- リアルタイム比較: `?view=sky&debug=1&audioEngine=realtime`。
+- `buffer.underruns` / `buffer.bufferedSeconds` / `buffer.minimumBufferedSeconds` / `producer.maxChunkMs` / `motionSync.maxStateStalenessMs` を確認。
+- 3種類のエンジンを初期化するので待機メモリは増加する。非Androidの通常動作は従来のmain方式のまま。
 ## PCMストリーミング比較（独立PR、全OS共通）
 
 通常の音声エンジンのHRTF、128サンプルDSP、IR・ConvolverNode、軌道計算、音量と衛星表示の連動はmainと同じです。
@@ -83,3 +153,23 @@ python -m unittest discover -s tests -p 'test_pcm_manifest.py'
 SATELLITONE_CHROMIUM=/path/to/chromium node --test tests/pcm-browser.test.cjs
 ```
 最後のテストはPlaywrightとChromiumを用意した環境で実行します。
+
+### PR #17 への統合（Android）
+Androidの自動モードでは、Sound Mode・バックグラウンドは長い先読み、Compass/Telescopeは256msの短い先読み（再生時刻に合わせた描画）、リアルタイムは緊急フォールバックです。
+全エンジンで同じIndexedDBを利用し、未稼働の先読みエンジンにはPCMを送らず、稼働中にだけチャンクを取得します。
+先読み生成ワーカーは必要なPCMが未到着なら待機し、未読込部分を無音として先行生成しません。新規音源は冒頭が到着してから発音します。
+リアルタイム待機エンジンには音源の冒頭と追加最大16MiBの完全な音源を確保します。OSがWorkerを停止した際の自律フォールバックではこの予備音源を優先するため、通常再生と音源構成が異なる場合があります。
+診断には `pcmStages`、`pcmResidentBytes`、`producer.streamWaits`、`last.pcm.delayedStarts`（冒頭待ちが発生したDSPブロック数）を追加しました。
+`pcm=memory` は比較テスト専用で、Android自動切替では旧PR #17のように複数エンジンへ全PCMを保持します。
+OSによるAudioContext自体の停止はこの変更だけで防げるとは限りません。
+
+### 音声出力経路の切り分け
+`?outputTest=1` は衛星データ・描画・音源キャッシュ・空間処理なしの220Hz低音量テストです。Native oscillator / Native looped PCM / AudioWorklet oscillator / 約256msまたは約5秒のWorker PCMを同一端末で比較します。Nativeの2方式にAudioWorkletは接続しません。
+本体の `?view=sky&debug=1&audioEngine=buffered&radar=off&reverb=off&outputProbe=1` は本体の描画・リバーブを切り、最終出力の診断を追加する比較用です。outputProbeはデバッグ時のみ有効で、実際のWeb Audio出力前のフレーム連続性と呼び出し間隔を測ります。壁時計の間隔はバッチ処理でも長くなるため、ネイティブ音声デバイスのアンダーラン回数とは区別してください。
+
+### Realtime SIMD: 内部DSPブロックの分散処理
+通常の `?view=sky&debug=1&audioEngine=realtime` は従来の挙動です。
+比較用 `&realtimeBlock=640` または `&realtimeBlock=1664` はブラウザのrender quantumとは独立して内部DSPブロックを大きくします。FFTはそれぞれ1024/2048点（48kHz）、KU100の384サンプルのIRは維持します。
+内部ブロック1個分の追加遅延（13.3/34.7ms）で、音声スレッド内の各コールバックに衛星ごとのFFTを分散し、完全なミックスだけを再生します。Workerによる数秒の先読み方式ではありません。通常の本番・自動モードの設定値は変更していません。
+ログの `staggeredDSP`、`internalLatencyMs`、`maxVoicesPerSlice`、`staggeredBlocks`、`staggeredSlices` と `renderMeanMs`、`renderMaxMs`、`overBudget` を比較します。
+同一内部ブロックの従来レンダラーと1ブロック遅延後の4ch（dry/wet stereo）をビット一致で検証しています。動的HRTFの更新粒度は内部ブロックに従うため128方式との時間変化の完全な一致までは保証しません。実機の聴感、位置更新やOSの音声デッドラインは別途検証が必要です。

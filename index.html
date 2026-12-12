@@ -228,10 +228,10 @@ Observer coordinates are not sent to the orbital data provider.
 </div>
 </main>
 <div id="audioLoading" role="status" aria-live="polite"><div><span>Loading audio…</span><progress id="audioProgress" max="44"></progress></div></div>
-<script src="./background-telescope-math.js?v=3"></script>
-<script src="./compass.js?v=telescope-6"></script>
-<script src="./background-dsp.js?v=remap-2"></script>
-<script src="./background-orbits.js?v=2"></script>
+<script src="./background-telescope-math.js?v=4"></script>
+<script src="./compass.js?v=telescope-7"></script>
+<script src="./background-dsp.js?v=fast-1"></script>
+<script src="./background-orbits.js?v=worker-2"></script>
 <dialog id="satLightbox" aria-label="Satellite image">
 <button id="closeSatLightbox" type="button" aria-label="閉じる" autofocus>×</button>
 <figure><img id="satLightboxImage" alt="" referrerpolicy="no-referrer"><figcaption id="satLightboxCaption"></figcaption></figure>
@@ -249,13 +249,23 @@ Observer coordinates are not sent to the orbital data provider.
 <script src="./permission-help.js"></script>
 <script type="module">
 import './sound-config.js?v=config-4';
+import './background-engine-policy.js?v=2';
+import './background-motion-sync.js?v=1';
+if(new URLSearchParams(location.search).get('outputTest')==='1'){
+  await import('./background-output-test.js?v=1');
+}else{
+const audioMode=SatelliteEnginePolicy.audioMode(navigator,location.search);
 // Load one JSON snapshot before creating either engine or enabling Listen.
 try{
   const response=await fetch('./config.json',{cache:'no-cache'});
   if(!response.ok)throw Error('config.json HTTP '+response.status);
   window.SatelliteSoundConfig=SatelliteConfig.normalize(await response.json());
   await import('./sound.js?v=entry-delay-1');
-  await import('./background-sound.js?v=pcm-stream-1');
+  if(audioMode==='main')await import('./background-main-sound.js?v=pcm-stream-2');
+  else if(audioMode!=='legacy'){
+    await import('./background-sound.js?v=stagger-1');
+    if(audioMode==='adaptive')await import('./background-adaptive-sound.js?v=pcm-motion-2');
+  }
 }catch(error){
   console.error(error);
   const message='Configuration error: '+error.message;
@@ -307,7 +317,7 @@ const DEG=180/Math.PI, RAD=Math.PI/180;
 let records=[], above=[], selected=null, observer=null, locationError=false, sourceLabel='', sourceFile='', fetchedAt=0, loading=false, lastError=null, cache=null, drawn=[];
 const canvas=$('radar'),ctx=canvas.getContext('2d');
 const SAMPLE_MS=1000;
-const orbitCache=new SatelliteOrbits.Cache({base:/\/previews\/pr-\d+\//.test(location.pathname)?'../../orbit-data/':'./orbit-data/'});
+const orbitCache=new SatelliteOrbits.WorkerCache({base:/\/previews\/pr-\d+\//.test(location.pathname)?'../../orbit-data/':'./orbit-data/',onUpdate:()=>{if(!sampleStart&&!document.hidden)tick();if(sound.active)sound.sync?.(document.hidden);}});
 const MOTION_EPSILON = 1e-8;
 const fov=SatelliteSoundConfig.displayFov;
 const permissionHelp=new SatellitePermissionHelp({
@@ -321,8 +331,20 @@ const compass=new SatelliteCompass($('compassMode'),$('compassStatus'),{
   onFailure:reason=>permissionHelp.report('compass',reason),
   onSuccess:()=>permissionHelp.resolved('compass')
 });
-let sampleStart=null, sampleEnd=null, pairs=[];
-function invalidateSamples(){sampleStart=null;sampleEnd=null;pairs=[];}
+let sampleStart=null, sampleEnd=null, pairs=[], sampleJob=null, preparedSample=null;
+const samplePool=[],pairPool=[];
+const androidRadar=typeof navigator!=='undefined'&&(/Android/i.test(navigator.userAgent)||navigator.userAgentData?.platform==='Android');
+const telescopeCone=androidRadar?new SatelliteTelescope.ConeCache():null;
+const radarStats={sliceCount:0,totalSliceMs:0,maxSliceMs:0,completedPairs:0,drawCount:0,drawTotalMs:0,drawMaxMs:0,maxFrameGapMs:0,extrapolatedFrames:0};
+let lastRadarFrame=null;
+const radarTestOff=new URLSearchParams(location.search).get('debug')==='1'&&new URLSearchParams(location.search).get('radar')==='off';
+function recycleSample(s){if(s&&!samplePool.includes(s))samplePool.push(s);}
+function recyclePairs(a){if(a&&a!==pairs&&!pairPool.includes(a))pairPool.push(a);}
+function abandonSampleJob(){
+  if(sampleJob){if(sampleJob.a!==sampleEnd)recycleSample(sampleJob.a);recycleSample(sampleJob.b);recyclePairs(sampleJob.pairs);sampleJob=null;}
+  if(preparedSample){if(preparedSample.a!==sampleEnd)recycleSample(preparedSample.a);recycleSample(preparedSample.b);recyclePairs(preparedSample.pairs);preparedSample=null;}
+}
+function invalidateSamples(){abandonSampleJob();sampleStart=null;sampleEnd=null;pairs=[];samplePool.length=0;pairPool.length=0;}
 // Show only errors that prevent a meaningful radar display.
 function showStatus(){
   const el=$('radarError');
@@ -362,15 +384,15 @@ function requestCurrentLocation(force=false){
       const next={latitude:latitude*RAD,longitude:longitude*RAD,height:Number.isFinite(altitude)?altitude/1000:0};
       locationError=false;showStatus();permissionHelp.resolved('location');
       if(observer&&observer.latitude===next.latitude&&observer.longitude===next.longitude&&observer.height===next.height)return;
-      // Recompute both prediction samples for the new location. Radar and
-      // audio share these samples, so both follow the moving observer.
-      observer=next;invalidateSamples();tick();
+      // Keep the last complete radar pair until a new one is ready. The
+      // independent audio observer update is sent normally.
+      observer=next;tick();
     },error=>fail(error),{enableHighAccuracy:true,timeout:15000,maximumAge:0});
   }catch(e){fail(e,e?.name==='SecurityError'||e?.name==='NotAllowedError'?'denied':'unavailable');}
 }
 // Quoted fields, embedded commas, CRLF and BOM are supported.
 function parseCSV(text){let rows=[],row=[],field='',quoted=false; text=text.replace(/^\uFEFF/,'');for(let i=0;i<text.length;i++){const c=text[i];if(quoted){if(c==='"'&&text[i+1]==='"'){field+='"';i++;}else if(c==='"'){quoted=false;}else field+=c;}else if(c==='"'&&field===''){quoted=true;}else if(c===','){row.push(field);field='';}else if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(field);if(row.some(Boolean))rows.push(row);row=[];field='';}else field+=c;}if(quoted)throw Error('csvQuotes');if(field||row.length){row.push(field);rows.push(row);}const header=rows.shift()?.map(x=>x.trim())||[];const required=['OBJECT_NAME','EPOCH','NORAD_CAT_ID','MEAN_MOTION','ECCENTRICITY','INCLINATION','RA_OF_ASC_NODE','ARG_OF_PERICENTER','MEAN_ANOMALY','BSTAR','MEAN_MOTION_DOT','MEAN_MOTION_DDOT'];if(!required.every(x=>header.includes(x)))throw Error('csvFormat');return rows.filter(r=>r.length===header.length).map(r=>Object.fromEntries(header.map((k,i)=>[k,r[i]])));}
-function setData(csv,label,time,fileName=''){const next=[];for(const row of parseCSV(csv)){try{const omm={...row};for(const k of ['MEAN_MOTION','ECCENTRICITY','INCLINATION','RA_OF_ASC_NODE','ARG_OF_PERICENTER','MEAN_ANOMALY','EPHEMERIS_TYPE','NORAD_CAT_ID','ELEMENT_SET_NO','REV_AT_EPOCH','BSTAR','MEAN_MOTION_DOT','MEAN_MOTION_DDOT']){if(k in omm)omm[k]=Number(omm[k]);}if(!Number.isFinite(omm.NORAD_CAT_ID)||omm.NORAD_CAT_ID<=0||!Number.isFinite(omm.MEAN_MOTION)||omm.MEAN_MOTION<=0)continue;const satrec=satellite.json2satrec(omm);if(!satrec||satrec.error)continue;next.push({id:String(omm.NORAD_CAT_ID),name:omm.OBJECT_NAME,satrec,epoch:omm.EPOCH,meanMotion:omm.MEAN_MOTION,ecc:omm.ECCENTRICITY,inclination:omm.INCLINATION,cospar:omm.OBJECT_ID||''});}catch(e){/* skip invalid elements */}}if(!next.length)throw Error('noValid');records=next;orbitCache.setCatalog(csv,records);invalidateSamples();sourceLabel=label;sourceFile=fileName;fetchedAt=time;lastError=null;showStatus();tick()}
+function setData(csv,label,time,fileName=''){if(orbitCache.csv===csv&&records.length){sourceLabel=label;sourceFile=fileName;fetchedAt=time;lastError=null;showStatus();orbitCache.refresh();return;}const next=[];for(const row of parseCSV(csv)){try{const omm={...row};for(const k of ['MEAN_MOTION','ECCENTRICITY','INCLINATION','RA_OF_ASC_NODE','ARG_OF_PERICENTER','MEAN_ANOMALY','EPHEMERIS_TYPE','NORAD_CAT_ID','ELEMENT_SET_NO','REV_AT_EPOCH','BSTAR','MEAN_MOTION_DOT','MEAN_MOTION_DDOT']){if(k in omm)omm[k]=Number(omm[k]);}if(!Number.isFinite(omm.NORAD_CAT_ID)||omm.NORAD_CAT_ID<=0||!Number.isFinite(omm.MEAN_MOTION)||omm.MEAN_MOTION<=0)continue;const satrec=satellite.json2satrec(omm);if(!satrec||satrec.error)continue;next.push({id:String(omm.NORAD_CAT_ID),name:omm.OBJECT_NAME,satrec,epoch:omm.EPOCH,meanMotion:omm.MEAN_MOTION,ecc:omm.ECCENTRICITY,inclination:omm.INCLINATION,cospar:omm.OBJECT_ID||''});}catch(e){/* skip invalid elements */}}if(!next.length)throw Error('noValid');records=next;orbitCache.setCatalog(csv,records);invalidateSamples();sourceLabel=label;sourceFile=fileName;fetchedAt=time;lastError=null;showStatus();tick()}
 function db(){return new Promise((resolve,reject)=>{const request=indexedDB.open(KEY,1);request.onupgradeneeded=()=>request.result.createObjectStore('cache');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});}
 async function store(mode,key,value){const d=await db();return new Promise((resolve,reject)=>{const tx=d.transaction('cache',mode);const s=tx.objectStore('cache');const r=mode==='readonly'?s.get(key):s.put(value,key);tx.oncomplete=()=>{d.close();resolve(r.result)};tx.onerror=()=>{d.close();reject(tx.error)};tx.onabort=()=>{d.close();reject(tx.error)}})}
 // Read the shared file on our own server, never query CelesTrak from the browser.
@@ -394,38 +416,66 @@ async function loadData(){
     showStatus();
   }finally{loading=false;}
 }
-// Sample positions at absolute one-second boundaries. The second sample is
-// interpolated from shared predictions when available; otherwise calculated locally.
-function sampleAt(ms){
-  const now=new Date(ms),gmst=satellite.gstime(now),positions=new Map();
-  const predicted=SatelliteOrbits.sampler(orbitCache.blocks,ms,records.length);
-  for(let i=0;i<records.length;i++){try{
-    const rec=records[i];let ecf=predicted?.(i);
-    if(!ecf){
-      const p=satellite.propagate(rec.satrec,now);
-      if(!p?.position||typeof p.position!=='object')continue;
-      ecf=satellite.eciToEcf(p.position,gmst);
-    }
-    const look=satellite.ecfToLookAngles(observer,ecf);
-    if(![look.elevation,look.azimuth,look.rangeSat].every(Number.isFinite))continue;
-    // Local east/north/up unit vector: avoids azimuth wrap and zenith singularity.
-    const h=Math.cos(look.elevation);
-    positions.set(rec.id,{rec,x:ecf.x,y:ecf.y,z:ecf.z,e:h*Math.sin(look.azimuth),n:h*Math.cos(look.azimuth),u:Math.sin(look.elevation),range:look.rangeSat,altitude:Math.hypot(ecf.x,ecf.y,ecf.z)-6378.137});
-  }catch{}}
-  return {ms,positions};
+// Prepare the next one-second interpolation pair during the preceding
+// second, not in a single 17k-object task at the clock boundary. Keep the
+// previous complete pair if the next one is temporarily unavailable.
+function newSample(ms,owner){
+  const slot=samplePool.pop()||{ms:0,positions:[],valid:new Uint8Array(records.length)};
+  slot.ms=ms;slot.observer=owner;return slot;
+}
+function fillSample(slot,i,rec,predicted,frame){
+  const out=slot.positions[i]||(slot.positions[i]={});
+  const ecf=predicted(i,out);
+  if(!ecf){slot.valid[i]=0;return null;}
+  const look=SatelliteOrbits.look(frame,ecf,out);
+  if(!look){slot.valid[i]=0;return null;}
+  out.rec=rec;out.altitude=Math.hypot(out.x,out.y,out.z)-6378.137;
+  slot.valid[i]=1;return out;
 }
 function ensureSamples(ms){
+  if(radarTestOff)return;
   const start=Math.floor(ms/SAMPLE_MS)*SAMPLE_MS;
-  if(sampleStart?.ms===start&&sampleEnd?.ms===start+SAMPLE_MS)return;
-  sampleStart=sampleEnd?.ms===start?sampleEnd:sampleAt(start);
-  sampleEnd=sampleAt(start+SAMPLE_MS);
-  pairs=[];
-  for(const [id,a] of sampleStart.positions){
-    const b=sampleEnd.positions.get(id);if(!b)continue;
-    // Keep samples outside the horizon too: partially visible markers need them.
-    const de=b.e-a.e,dn=b.n-a.n,du=b.u-a.u;
-    const moving=(de*de+dn*dn+du*du)>MOTION_EPSILON;
-    pairs.push({a,b,moving});
+  if(preparedSample&&preparedSample.start<=start){
+    const ready=preparedSample;preparedSample=null;
+    const oldStart=sampleStart,oldEnd=sampleEnd,oldPairs=pairs;
+    sampleStart=ready.a;sampleEnd=ready.b;pairs=ready.pairs;
+    if(oldStart!==sampleStart&&oldStart!==sampleEnd)recycleSample(oldStart);
+    if(oldEnd!==sampleStart&&oldEnd!==sampleEnd)recycleSample(oldEnd);
+    recyclePairs(oldPairs);
+  }
+  const target=sampleStart?.ms===start&&sampleStart.observer===observer?start+SAMPLE_MS:start;
+  if(preparedSample?.start===target)return;
+  if(sampleJob&&sampleJob.start>target||preparedSample&&preparedSample.start!==target)abandonSampleJob();
+  if(!sampleJob){
+    const reuse=sampleEnd?.ms===target&&sampleEnd.observer===observer;
+    const pa=reuse?null:SatelliteOrbits.sampler(orbitCache.blocks,target,records.length);
+    const pb=SatelliteOrbits.sampler(orbitCache.blocks,target+SAMPLE_MS,records.length);
+    if((!reuse&&!pa)||!pb)return;
+    sampleJob={start:target,a:reuse?sampleEnd:newSample(target,observer),b:newSample(target+SAMPLE_MS,observer),
+      pa,pb,frame:SatelliteOrbits.observerFrame(observer),index:0,pairCount:0,pairs:pairPool.pop()||[]};
+  }
+  const job=sampleJob,begin=performance.now(),limit=Math.min(records.length,job.index+2048);
+  // Bound the work even with a coarse clock. No worklet-side SGP4 or new
+  // large arrays on each one-second boundary.
+  for(;job.index<limit;job.index++){
+    const i=job.index,rec=records[i],a=job.pa?fillSample(job.a,i,rec,job.pa,job.frame):(job.a.valid[i]?job.a.positions[i]:null);
+    const b=fillSample(job.b,i,rec,job.pb,job.frame);
+    if(a&&b){
+      const de=b.e-a.e,dn=b.n-a.n,du=b.u-a.u;
+      const pair=job.pairs[job.pairCount]||(job.pairs[job.pairCount]={});
+      pair.a=a;pair.b=b;if(typeof androidRadar!=='undefined'&&androidRadar)SatelliteTelescope.preparePair(pair);pair.moving=de*de+dn*dn+du*du>MOTION_EPSILON;job.pairCount++;
+    }
+    if((i&31)===31&&performance.now()-begin>=2){job.index++;break;}
+  }
+  const elapsed=performance.now()-begin;radarStats.sliceCount++;radarStats.totalSliceMs+=elapsed;radarStats.maxSliceMs=Math.max(radarStats.maxSliceMs,elapsed);
+  if(job.index===records.length){radarStats.completedPairs++;job.pairs.length=job.pairCount;preparedSample=job;sampleJob=null;
+    if(job.start<=start){
+      const oldStart=sampleStart,oldEnd=sampleEnd,oldPairs=pairs;
+      sampleStart=job.a;sampleEnd=job.b;pairs=job.pairs;preparedSample=null;
+      if(oldStart!==sampleStart&&oldStart!==sampleEnd)recycleSample(oldStart);
+      if(oldEnd!==sampleStart&&oldEnd!==sampleEnd)recycleSample(oldEnd);
+      recyclePairs(oldPairs);
+    }
   }
 }
 function interpolate(p,t){
@@ -444,12 +494,13 @@ function radarAngularMargin(px,r=radarRadius()){
 }
 function positionsAt(ms,marginDegrees=0,fullFov=fov,pose=compass.pose()){
   if(!sampleStart||!sampleEnd)return [];
-  const t=Math.max(0,Math.min(1,(ms-sampleStart.ms)/(sampleEnd.ms-sampleStart.ms))),minimum=Math.max(-90,90-fullFov/2-marginDegrees),result=[];
+  const t=Math.max(typeof androidRadar!=='undefined'&&androidRadar?-2:0,Math.min(typeof androidRadar!=='undefined'&&androidRadar?3:1,(ms-sampleStart.ms)/(sampleEnd.ms-sampleStart.ms))),minimum=Math.max(-90,90-fullFov/2-marginDegrees),result=[];
   const frame=SatelliteTelescope.virtualFrame(pose,observer);
   if(frame){
     const minDot=Math.cos(Math.min(180,fullFov/2+marginDegrees)*RAD);
     const [ox,oy,oz]=frame.origin;
-    for(const p of pairs){
+    const nearby=typeof telescopeCone!=='undefined'&&telescopeCone?telescopeCone.get(pairs,sampleStart.ms,frame,fullFov/2+marginDegrees):pairs;
+    for(const p of nearby){
       const {a,b}=p,x=a.x+(b.x-a.x)*t-ox,y=a.y+(b.y-a.y)*t-oy,z=a.z+(b.z-a.z)*t-oz;
       if(!SatelliteTelescope.inside(x,y,z,frame,minDot))continue;
       const angles=SatelliteTelescope.project(x,y,z,frame);
@@ -461,7 +512,7 @@ function positionsAt(ms,marginDegrees=0,fullFov=fov,pose=compass.pose()){
   // discard a point that becomes visible during normalized interpolation.
   const minUp=Math.sin(Math.min(0,minimum)*RAD),minSlope=Math.tan(minimum*RAD);
   for(const p of pairs){
-    if(Math.max(p.a.u,p.b.u)<minUp)continue;
+    if(t>=0&&t<=1&&Math.max(p.a.u,p.b.u)<minUp)continue;
     // Reject positions below the positive elevation threshold without allocating
     // thousands of temporary satellite objects on each video/audio update.
     if(minimum>0){
@@ -556,7 +607,7 @@ function drawRadarLabels(width,height,cx,cy,r,heading,telescope=false){
   for(const id of radarLabelStates.keys())if(!active.has(id))radarLabelStates.delete(id);
   const layoutKey=width+'x'+height+'|'+String(selected);
   // New arrivals can get a label immediately, so edge fading still follows the marker.
-  if(hasNew||layoutKey!==radarLabelLayoutKey||now-radarLabelLastLayout>=RADAR_LABEL_LAYOUT_MS){
+  if((hasNew&&!(telescope&&typeof androidRadar!=='undefined'&&androidRadar))||layoutKey!==radarLabelLayoutKey||now-radarLabelLastLayout>=RADAR_LABEL_LAYOUT_MS){
     radarLabelLastLayout=now;radarLabelLayoutKey=layoutKey;
     const occupied=new Map(),cellSize=40;
     function cells(box,visit){
@@ -620,14 +671,14 @@ function drawRadarLabels(width,height,cx,cy,r,heading,telescope=false){
   }
   ctx.restore();
 }
-function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height||!radarRadius(width,height))return;const dpr=Math.min(window.devicePixelRatio||1,2);if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);const cx=width/2,cy=height/2,r=radarRadius(width,height);ctx.fillStyle='#0b1520';ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#294353';ctx.lineWidth=1;ctx.font='11px ui-monospace,monospace';ctx.fillStyle='#7794a8';ctx.textAlign='left';const pose=compass.pose(),heading=pose?0:compass.heading();for(const fraction of [1,2/3,1/3]){const rr=r*fraction;ctx.beginPath();ctx.arc(cx,cy,rr,0,Math.PI*2);ctx.stroke();}for(let a=0;a<360;a+=30){const t=(a-heading)*RAD;ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+r*Math.sin(t),cy-r*Math.cos(t));ctx.stroke();}ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#a9c0d1';ctx.font='bold 13px system-ui';if(!pose)for(const [a,label] of [[0,'N'],[90,'E'],[180,'S'],[270,'W']])ctx.fillText(label,cx+(r+16)*Math.sin((a-heading)*RAD),cy-(r+16)*Math.cos((a-heading)*RAD));ctx.font='10px system-ui';drawn=[];sound.updateMeters(performance.now());
+function draw(){const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height||!radarRadius(width,height))return;const dpr=Math.min(window.devicePixelRatio||1,2);if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);const cx=width/2,cy=height/2,r=radarRadius(width,height);ctx.fillStyle='#0b1520';ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#294353';ctx.lineWidth=1;ctx.font='11px ui-monospace,monospace';ctx.fillStyle='#7794a8';ctx.textAlign='left';const visual=sound.playbackVisualState?.(),pose=visual?visual.pose:compass.pose(),heading=visual?visual.heading:pose?0:compass.heading();for(const fraction of [1,2/3,1/3]){const rr=r*fraction;ctx.beginPath();ctx.arc(cx,cy,rr,0,Math.PI*2);ctx.stroke();}for(let a=0;a<360;a+=30){const t=(a-heading)*RAD;ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+r*Math.sin(t),cy-r*Math.cos(t));ctx.stroke();}ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#a9c0d1';ctx.font='bold 13px system-ui';if(!pose)for(const [a,label] of [[0,'N'],[90,'E'],[180,'S'],[270,'W']])ctx.fillText(label,cx+(r+16)*Math.sin((a-heading)*RAD),cy-(r+16)*Math.cos((a-heading)*RAD));ctx.font='10px system-ui';drawn=[];sound.updateMeters(performance.now());
   // Clip only the satellite markers (including their glow and selection ring).
   // The center may travel outside the circle while a portion is still visible.
   ctx.save();ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.clip();
   // Sort by distance from the real or Telescope virtual observer.
   // Paint all sound-reactive glows first, then opaque cores back-to-front.
   // A neighboring glow must not wash out a marker's distance-coded color.
-  const sats=positionsAt(Date.now(),radarAngularMargin(RADAR_DRAW_MARGIN_PX,r),fov,pose).sort(farToNear);
+  const sats=positionsAt(visual?.orbitTime??Date.now(),radarAngularMargin(RADAR_DRAW_MARGIN_PX,r),fov,pose).sort(farToNear);
   for(const s of sats){const rr=r*(90-s.el)/(fov/2),t=(s.az-heading)*RAD,x=cx+rr*Math.sin(t),y=cy-rr*Math.cos(t);
     const meter=sound.markerLevel(s.id);
     const {radius:markerRadius,extent:markerExtent,bloomRadius,bloomAlpha}=
@@ -978,7 +1029,7 @@ function updateDetailMetadata(s,nodes){
 function renderDetail(now){
  if(!selected)return;
  // Detail tracking is independent of the radar field of view.
- const current=records.find(rec=>rec.id===selected);
+ const index=records.findIndex(rec=>rec.id===selected),current=records[index];
  if(current)selectedRecord=current;
  const s=selectedRecord;if(!s)return;
  const key=s.id+'|'+language;if(detailKey!==key||!detailNodes){detailKey=key;detailNodes=createDetail(s);}
@@ -991,12 +1042,11 @@ function renderDetail(now){
  if(!current||!observer){unavailable();return;}
  let geo,look;
  try{
-   const pos=satellite.propagate(s.satrec,now);
-   if(!pos?.position||typeof pos.position!=='object'){unavailable();return;}
-   const gmst=satellite.gstime(now);
-   geo=satellite.eciToGeodetic(pos.position,gmst);
+   const ecf=SatelliteOrbits.sampler(orbitCache.blocks,now.getTime(),records.length)?.(index);
+   if(!ecf){unavailable();return;}
+   geo=satellite.eciToGeodetic(ecf,0);
    const view=SatelliteTelescope.virtualFrame(compass.pose(),observer);
-   look=satellite.ecfToLookAngles(view?.observer??observer,satellite.eciToEcf(pos.position,gmst));
+   look=satellite.ecfToLookAngles(view?.observer??observer,ecf);
    if(![geo.height,geo.latitude,geo.longitude,look.rangeSat,look.azimuth,look.elevation].every(Number.isFinite)){unavailable();return;}
  }catch{unavailable();return;}
  const az=(look.azimuth*DEG+360)%360,el=look.elevation*DEG;
@@ -1054,8 +1104,19 @@ new ResizeObserver(draw).observe(canvas);
 // wall clock crosses a sample boundary, including after a background tab resumes.
 function animate(timeMs){
   const ms=Date.now();
-  if(observer&&window.satellite&&records.length&&sampleStart?.ms!==Math.floor(ms/SAMPLE_MS)*SAMPLE_MS)tick();
-  draw();updateRadarCursor();
+  if(observer&&window.satellite&&records.length){
+    const previous=sampleStart;ensureSamples(ms);
+    if(sampleStart!==previous){above=positionsAt(ms).sort((a,b)=>b.el-a.el);renderDetail(new Date(ms));}
+  }
+  if(!radarTestOff){
+    if(typeof androidRadar!=='undefined'&&androidRadar){
+      const begin=performance.now();draw();updateRadarCursor();
+      const elapsed=performance.now()-begin;radarStats.drawCount++;radarStats.drawTotalMs+=elapsed;radarStats.drawMaxMs=Math.max(radarStats.drawMaxMs,elapsed);
+      if(lastRadarFrame!==null&&timeMs-lastRadarFrame<1000)radarStats.maxFrameGapMs=Math.max(radarStats.maxFrameGapMs,timeMs-lastRadarFrame);
+      lastRadarFrame=timeMs;
+      if(sampleEnd&&ms>sampleEnd.ms)radarStats.extrapolatedFrames++;
+    }else{draw();updateRadarCursor();}
+  }
   if(!document.hidden&&document.documentElement.dataset.view==='sky')drawVolumeMarker(timeMs);
   requestAnimationFrame(animate);
 }
@@ -1148,8 +1209,12 @@ function setupLanguagePicker(){
   refresh();select.hidden=true;trigger.hidden=false;
 }
 setupLanguagePicker();
-const sound=new (new URLSearchParams(location.search).get("engine")==="legacy"?SatelliteSound:SatelliteBackgroundSound)({
-  getRecords:()=>records,getObserver:()=>observer,getOrbitData:()=>orbitCache.blocks,
+const SoundEngine=audioMode==='legacy'?SatelliteSound:audioMode==='main'?SatelliteMainSound:
+  audioMode==='adaptive'?SatelliteAdaptiveSound:SatelliteBackgroundSound;
+const sound=new SoundEngine({audioMode,
+  motionMode:()=>compass.enabled||compass.telescopeEnabled,
+  onBackground:()=>{if(compass.enabled||compass.pending||compass.telescopeRequested)compass.stop();},
+  getRecords:()=>records,getObserver:()=>observer,getOrbitData:()=>orbitCache.blocks,getOrbitStats:()=>orbitCache.stats,getRadarStats:()=>({...radarStats,disabled:radarTestOff}),
   positions:()=> {
     const ms=Date.now();
     if(!observer||!records.length||!window.satellite)return [];
@@ -1159,6 +1224,41 @@ const sound=new (new URLSearchParams(location.search).get("engine")==="legacy"?S
   orbit:orbitType,heading:()=>compass.telescopeEnabled?0:compass.heading(),pose:()=>compass.pose(),displayFov:()=>fov,
   button:$('soundMode'),loading:$('audioLoading'),status:$('soundStatus'),progress:$('audioProgress')
 });
+// Sensor permission can complete asynchronously; watch the actual active
+// mode rather than the click (denied permission must not switch engines).
+if(audioMode==='adaptive'){
+  let previousMode=String(compass.enabled)+'/'+String(compass.telescopeEnabled);
+  const modeChange=new MutationObserver(()=>{const mode=String(compass.enabled)+'/'+String(compass.telescopeEnabled);if(mode!==previousMode){previousMode=mode;sound.modeChanged();}});
+  for(const id of ['compassMode','telescopeMode'])
+    modeChange.observe($(id),{attributes:true,attributeFilter:['aria-pressed']});
+}
+if(new URLSearchParams(location.search).get('debug')==='1'){
+  const control=document.createElement('label');
+  control.style.cssText='display:block;margin:6px 0;font:12px system-ui;color:inherit;';
+  control.textContent='Audio engine: ';
+  const select=document.createElement('select');select.setAttribute('aria-label','Audio processing engine');
+  const choices=[['auto','Auto (platform/mode)'],['main','Main (realtime + PCM stream)'],
+    ['buffered','Buffered (5 s)'],['motion','Motion buffered (256 ms)'],['realtime','Realtime SIMD + split reverb'],['realtime-native','Realtime SIMD + native reverb']];
+  for(const [value,label] of choices){const option=document.createElement('option');option.value=value;option.textContent=label;select.append(option);}
+  const q=new URLSearchParams(location.search);
+  const explicit=q.get('audioEngine');
+  select.value=choices.some(x=>x[0]===explicit)?explicit:q.get('buffered')==='1'?'buffered':q.get('splitReverb')==='1'?'realtime':'auto';
+  select.addEventListener('change',()=>{
+    const url=new URL(location.href);
+    for(const key of ['engine','buffered','splitReverb','audioEngine'])url.searchParams.delete(key);
+    url.searchParams.set('audioEngine',select.value);
+    if(select.value==='auto')for(const key of ['dsp','latencyMs','quantum','reverb'])url.searchParams.delete(key);
+    if(audioMode==='adaptive'&&['auto','buffered','motion','realtime'].includes(select.value)){
+      history.replaceState(null,'',url);sound.setDebugEngine(select.value);return;
+    }
+    // The original main engine creates a different AudioContext. Reload
+    // rather than keeping multiple contexts open on resource-poor devices.
+    location.assign(url.href);
+  });
+  control.append(select);
+  if(sound.debugPanel)sound.debugPanel.prepend(control);
+  else{control.style.cssText+='position:fixed;bottom:12px;left:12px;z-index:100;background:#101a26;padding:8px;';document.body.append(control);}
+}
 // Keep remapping independent of the Sound Mode toggle and the volume fader.
 const remapButton=$('remapSound'),soundModeButton=$('soundMode');
 let remapPending=false;
@@ -1290,4 +1390,6 @@ window.addEventListener('pageshow',e=>{
 Promise.resolve(sound.preloadPromise).finally(()=>{$('listenButton').disabled=false;});
 if(isRadarUrl())enterSkyWithoutSound();
 else showView(false);
+// End of the normal satellite application; the isolated output test uses its own branch.
+}
 </script></body></html>
