@@ -123,8 +123,8 @@ Node.jsでのテストはAudioWorkletの処理を模擬し、実際のカタロ�
 - 3種類のエンジンを初期化するので待機メモリは増加する。非Androidの通常動作は従来のmain方式のまま。
 ## PCMストリーミング比較（独立PR、全OS共通）
 
-通常の音声エンジンのHRTF、128サンプルDSP、IR・ConvolverNode、軌道計算、音量と衛星表示の連動はmainと同じです。
-`?view=sky&debug=1` はPCMストリーミング、`?view=sky&debug=1&pcm=memory` は従来の全音源RAM展開方式です。明示的な旧来の `engine=legacy` モードは変更していません。
+以下は旧チャンクストリーミング方式の説明です（現在はデバッグ比較用）。通常の音声エンジンのHRTF、128サンプルDSP、IR・ConvolverNode、軌道計算、音量と衛星表示の連動はmainと同じです。
+`?view=sky&debug=1&pcm=stream` は旧PCMストリーミング、`?view=sky&debug=1&pcm=memory` は従来の全音源RAM展開方式です。明示的な旧来の `engine=legacy` モードは変更していません。
 
 初回のみ、48kHz mono Float32 PCMに1ファイルずつデコードし、1秒単位でIndexedDBに保存します。
 全音源の冒頭1秒（短い音源は全長）をメモリに確保し、稼働中の再生位置ごとに4秒先と0.25秒後方を保持します。
@@ -173,3 +173,14 @@ OSによるAudioContext自体の停止はこの変更だけで防げるとは限
 内部ブロック1個分の追加遅延（13.3/34.7ms）で、音声スレッド内の各コールバックに衛星ごとのFFTを分散し、完全なミックスだけを再生します。Workerによる数秒の先読み方式ではありません。Androidは1664を既定とし、デバッグで `&realtimeBlock=128` を指定すると128サンプル方式との比較ができます。明示的なBuffered/Motionの検証URLも引き続き利用できます。
 ログの `staggeredDSP`、`internalLatencyMs`、`maxVoicesPerSlice`、`staggeredBlocks`、`staggeredSlices` と `renderMeanMs`、`renderMaxMs`、`overBudget` を比較します。
 同一内部ブロックの従来レンダラーと1ブロック遅延後の4ch（dry/wet stereo）をビット一致で検証しています。動的HRTFの更新粒度は内部ブロックに従うため128方式との時間変化の完全な一致までは保証しません。実機の聴感、位置更新やOSの音声デッドラインは別途検証が必要です。
+
+### 音源単位のオンデマンドPCM常駐（通常のリアルタイム再生）
+- Mac/iOS等のMainおよびAndroidのRealtime SIMD（1664サンプル）で既定値に採用。HRTF・IR・サンプルレート・DSPブロック・位置更新は変更しません。Buffered/Motionと旧Adaptive検証のチャンク方式は維持します。
+- 初回に作成したIndexedDBキャッシュと既存のリビジョンを再利用します。Workletの初期化時は全音源のメタデータのみ送信します。
+- 衛星に音源を割り当てた時点でWorkerが全チャンクを検証し、連続したFloat32Arrayに組み立てて1回だけ転送します。同時に最大2ファイル、未着のファイルは再生予定時刻順に読み込みます。
+- ランダムな発音待ち時間を利用し、データ到着前には発音しません。予定時刻を過ぎた場合はその音源のみ開始が遅れ、他の再生は継続します。読み込み失敗は1秒後に再試行します。
+- 発音済みの音源は繰り返し再生を含め最後の参照がなくなるまで全PCMを保持します。退場時のフェードアウト完了・Remap・停止で不要になったPCMの参照を解除します（物理メモリの回収時期はGCに依存）。不要になった遅延応答は保存しません。
+- Remap直後は新規音源の準備状況により発音開始が遅れる場合があります。バックグラウンドでWorker自体が停止した場合、既存の常駐音源は再生可能ですが、新規ファイルの開始はWorkerの復帰を待ちます。
+- 比較: `?view=sky&debug=1`（resident）、`?view=sky&debug=1&pcm=stream`（旧方式）、`?view=sky&debug=1&pcm=memory`（全音源常駐）。`audioEngine=main` や `audioEngine=realtime` を併用できます。
+- 診断: `last.pcm.mode=resident`、`residentFiles`、`pendingFiles`、`inFlightFiles`、`loadedFiles`、`pcmBytes`、`peakPcmBytes`、`readErrors`、`delayedStarts`（発音待ちブロック数）。実際に発音を開始した後はチャンク欠落が発生しません。PCMバイト数はWorklet内のみで、Workerの組み立て中のバッファやブラウザ全体のメモリは含みません。
+- 検証: `node --test tests/pcm-resident.test.cjs tests/pcm-stream.test.cjs tests/preload.test.cjs`。48kHz/44.1kHzと128/1664サンプルのDSP比較、事前待機、参照カウント、遅延応答、エラー再試行を確認します。Chromium統合テストは `SATELLITONE_CHROMIUM=/path/to/chromium node --test tests/pcm-browser.test.cjs`。
