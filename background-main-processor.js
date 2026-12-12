@@ -6,6 +6,7 @@ import './sound-config.js?v=config-4';
 import './background-telescope-math.js?v=3';
 import './background-main-orbits.js?v=2';
 import './background-pcm-stream.js?v=2';
+import './background-pcm-resident.js?v=1';
 const sat=globalThis.satellite;
 const {FFT,BLOCK:B,AZ_STEP,R_STEPS,fftSize,remapAssignments}=globalThis.SatelliteDSP;
 const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
@@ -52,9 +53,9 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     if(this.wasm)for(const key of ['dryL','dryR','wetL','wetR','gain','wets'])this[key]=this.wasm[key];
     this.port.onmessage=({data:m})=>{try{
       if(m.type==='assets-begin'){this.assets={long:[],short:[]};this.bank=m.bank;
-        if(m.streamPort)this.stream=new SatellitePCMStream.PCMStream(m.streamPort,sampleRate);
+        if(m.residentPort)this.residentPCM=new SatelliteResidentPCM.ResidentPCM(m.residentPort,sampleRate);if(m.streamPort)this.stream=new SatellitePCMStream.PCMStream(m.streamPort,sampleRate);
       }
-      else if(m.type==='asset'){if(this.stream)this.stream.add(m.asset);this.assets[m.kind].push(m.asset);}
+      else if(m.type==='asset'){if(this.stream)this.stream.add(m.asset);this.residentPCM?.add(m.asset);this.assets[m.kind].push(m.asset);}
       else if(m.type==='assets-end'){this.prepareVoicePool();this.port.postMessage({type:'ready'});}
       else if(m.type==='records-begin'){this.incoming=[];}
       else if(m.type==='records-chunk'){for(const rec of m.records)this.incoming.push({rec,prev:null,next:null,pointA:sampleStorage(),pointB:sampleStorage(),projected:projectedStorage()});}
@@ -85,10 +86,10 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
   acquireVoice(p,kind,asset,delay){
     let v=this.voicePool.pop();
     if(!v){v=new Voice(null,null,null,0,this.n,.025,this.wasm?.voiceStorage());this.voiceAllocations++;}
-    return v.reset(p,kind,asset,this.frames,delay);
+    v.reset(p,kind,asset,this.frames,delay);this.residentPCM?.retain(asset,v.next);return v;
   }
   releaseVoice(v){
-    v.sources.length=0;v.asset=null;v.id=null;
+    this.residentPCM?.release(v.asset);v.sources.length=0;v.asset=null;v.id=null;
     // Keep the normal reserve, not an unbounded high-water mark after bursts.
     if(this.voicePool.length<this.voiceCapacity)this.voicePool.push(v);
   }
@@ -106,17 +107,18 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
   }
   applyRemap(base){
     const voices=Array.from(this.voices.values()),assignments=remapAssignments(voices,this.assets);
+    if(this.residentPCM)for(const v of voices){const asset=assignments.get(v.id);if(asset&&asset.url!==v.asset.url)this.residentPCM.retain(asset,base);}
     for(const v of voices){
       const asset=assignments.get(v.id);
       if(!asset||asset.url===v.asset.url)continue;
-      v.asset=asset;v.streamGain=1;v.streamLast=0;v.streamStalled=false;v.sources.length=0;v.history.fill(0);v.tailBlocks=0;
+      this.residentPCM?.release(v.asset);v.asset=asset;v.streamGain=1;v.streamLast=0;v.streamStalled=false;v.sources.length=0;v.history.fill(0);v.tailBlocks=0;
       v.next=v.firstPending?Math.max(v.next,base):base; // Reuse the positioned voice and its HRTF, not the previous sources.
     }
     for(const v of this.retiring)this.releaseVoice(v);
     this.retiring.length=0;this.blocked.clear();
   }
   report(id){
-    this.port.postMessage({type:'telemetry',id,wall:Date.now(),seconds:this.frames/sampleRate,events:this.events,positionUpdates:this.positionUpdates,propagations:this.propagations,predictions:this.predictions,dsp:this.wasm?'wasm':'js',voiceAllocations:this.voiceAllocations,voicePool:this.voicePool.length,maxGap:this.maxGap,gaps:this.gaps,voices:this.voices.size,meters:Array.from(this.voices,([id,v])=>[id,v.meter]),catalog:this.records.length,passMs:this.lastPassMs||0,pcm:this.stream?.stats()??{mode:'memory',pcmBytes:this.assets.long.reduce((n,a)=>n+a.pcm.byteLength,0)+this.assets.short.reduce((n,a)=>n+a.pcm.byteLength,0)}});
+    this.port.postMessage({type:'telemetry',id,wall:Date.now(),seconds:this.frames/sampleRate,events:this.events,positionUpdates:this.positionUpdates,propagations:this.propagations,predictions:this.predictions,dsp:this.wasm?'wasm':'js',voiceAllocations:this.voiceAllocations,voicePool:this.voicePool.length,maxGap:this.maxGap,gaps:this.gaps,voices:this.voices.size,meters:Array.from(this.voices,([id,v])=>[id,v.meter]),catalog:this.records.length,passMs:this.lastPassMs||0,pcm:this.residentPCM?.stats()??this.stream?.stats()??{mode:'memory',pcmBytes:this.assets.long.reduce((n,a)=>n+a.pcm.byteLength,0)+this.assets.short.reduce((n,a)=>n+a.pcm.byteLength,0)}});
   }
   // Predict positions in small batches, one next sample per satellite per sweep.
   advanceOrbit(now){
@@ -211,12 +213,13 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     for(let i=0;i<Math.min(2,changes.length);i++){const v=changes[i];this.setFilter(v,v.az,v.r);}
   }
   renderVoice(v,base){
-    const n=this.n,h=v.history,asset=v.asset.pcm,streamed=Boolean(this.stream),len=streamed?v.asset.length:asset.length,step=v.asset.rate/sampleRate;
+    const n=this.n,h=v.history,asset=v.asset.pcm,streamed=Boolean(this.stream),len=streamed||this.residentPCM?v.asset.length:asset.length,step=v.asset.rate/sampleRate;
     h.copyWithin(0,B);let power=0,nonzero=false;
+    const waiting=this.residentPCM&&!asset;if(waiting&&!v.retired&&v.next<base+B)this.residentPCM.delayedStarts++;
     const fadeFrames=Math.min(FADE*sampleRate,len/step/4);
     for(let i=0;i<B;i++){
       const f=base+i;
-      if(!v.retired&&f>=v.next){
+      if(!v.retired&&f>=v.next&&!waiting){
         v.sources.push(f);v.firstPending=false;this.events++;
         if(this.firstSound===null||f<this.firstSound)this.firstSound=f;
         const d=len/step;v.next=f+Math.max(1,Math.round(v.kind==='long'?d*random(this.cfg.longRepeatMin,this.cfg.longRepeatMax):d+random(this.cfg.shortGapMin,this.cfg.shortGapMax)*sampleRate));
@@ -294,7 +297,7 @@ class SatelliteBackgroundProcessor extends AudioWorkletProcessor{
     this.dryL.fill(0);this.dryR.fill(0);this.wetL.fill(0);this.wetR.fill(0);
     if(!this.running||!this.bank)return;
     this.advanceOrbit(now);
-    if(this.frames>=this.nextControl){this.control(now);this.stream?.update(this.voices.values(),this.retiring,this.frames);this.nextControl+=Math.round(sampleRate*UPDATE);}
+    if(this.frames>=this.nextControl){this.control(now);this.stream?.update(this.voices.values(),this.retiring,this.frames);this.residentPCM?.update(this.frames);this.nextControl+=Math.round(sampleRate*UPDATE);}
     const remap=this.remap;
     if(remap&&base>=remap.change&&!remap.applied){this.applyRemap(base);this.stream?.refresh(this.voices.values(),this.retiring,this.frames);remap.applied=true;}
     if(remap&&base>=remap.end){this.remap=null;this.port.postMessage({type:'remap-done'});}
