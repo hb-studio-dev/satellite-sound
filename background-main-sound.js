@@ -17,7 +17,7 @@ import './background-pcm-store.js?v=1';
       this.intervals=[];this.syncTimer=null;this.lastTelemetry=null;this.snapshotId=0;
       this.pendingInterval=null;
       const query=new URLSearchParams(location.search);
-      this.debug=query.get('debug')==='1';this.streamEnabled=!(this.debug&&query.get('pcm')==='memory');this.cacheStats=null;
+      this.debug=query.get('debug')==='1';this.streamEnabled=!(this.debug&&query.get('pcm')==='memory');this.cacheStats=null;this.residentMode=!(this.debug&&query.get('pcm')==='stream');
       this.setupDiagnostics();
       document.addEventListener('visibilitychange',()=>this.visibility());
     }
@@ -28,7 +28,7 @@ import './background-pcm-store.js?v=1';
       const title=document.createElement('summary');title.textContent='AudioWorklet diagnostics';panel.append(title);
       this.debugText=document.createElement('pre');this.debugText.style.cssText='white-space:pre-wrap;margin:6px 0;';panel.append(this.debugText);
       const button=document.createElement('button');button.textContent='Copy report';
-      button.onclick=async()=>{const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,session:navigator.audioSession?.type,pcmCache:this.cacheStats,pcmError:this.streamError,pcmMode:this.streamEnabled?'stream':'memory',last:this.lastTelemetry,intervals:this.intervals},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
+      button.onclick=async()=>{const data=JSON.stringify({userAgent:navigator.userAgent,sampleRate:this.ctx?.sampleRate,session:navigator.audioSession?.type,pcmCache:this.cacheStats,pcmError:this.streamError,pcmMode:this.streamEnabled?(this.residentMode?'resident':'stream'):'memory',last:this.lastTelemetry,intervals:this.intervals},null,2);try{await navigator.clipboard.writeText(data);button.textContent='Copied';}catch{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download='satellitone-background-test.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}};
       panel.append(button);document.body.append(panel);this.renderDiagnostics();
     }
     renderDiagnostics(){
@@ -38,7 +38,8 @@ import './background-pcm-store.js?v=1';
       if(t)lines.push('Audio: '+t.seconds.toFixed(1)+' s | Sources: '+t.events,'50ms updates: '+t.positionUpdates,'SGP4: '+t.propagations+' | Precomputed: '+(t.predictions||0)+' | Catalog: '+t.catalog,'Voices: '+t.voices+' | Sweep: '+t.passMs+' ms','DSP: '+(t.dsp==='wasm'?'WASM DSP':'JavaScript DSP'),'Voice pool: '+(t.voicePool??'-')+' | Extra voice allocations: '+(t.voiceAllocations??'-'),'Max process gap: '+t.maxGap+' ms | >500ms: '+t.gaps);
       if(this.cacheStats)lines.push('PCM cache: '+this.cacheStats.hits+' hits / '+this.cacheStats.files+' files | '+(this.cacheStats.bytes/1048576).toFixed(1)+' MiB on disk');
       if(this.streamError)lines.push('PCM cache/reader: '+this.streamError);
-      if(t?.pcm)lines.push('PCM: '+t.pcm.mode+' | '+(t.pcm.pcmBytes/1048576).toFixed(1)+' MiB resident'+(t.pcm.mode==='stream'?' | peak '+(t.pcm.peakPcmBytes/1048576).toFixed(1)+' MiB | missing frames '+t.pcm.missingSourceFrames+' | read errors '+t.pcm.readErrors:''));
+      if(t?.pcm)lines.push('PCM: '+t.pcm.mode+' | '+(t.pcm.pcmBytes/1048576).toFixed(1)+' MiB resident'+(t.pcm.mode!=='memory'?' | peak '+(t.pcm.peakPcmBytes/1048576).toFixed(1)+' MiB | missing frames '+t.pcm.missingSourceFrames+' | read errors '+t.pcm.readErrors:''));
+      if(t?.pcm?.mode==='resident')lines.push('Complete files: '+t.pcm.residentFiles+' | pending: '+t.pcm.pendingFiles+' | delayed start blocks: '+t.pcm.delayedStarts+' | read errors: '+t.pcm.readErrors);
       if(i)lines.push('—— Last hidden interval ——','Hidden: '+((i.show-i.hide)/1000).toFixed(1)+' s',i.result||'Waiting for fresh worklet report…');
       this.debugText.textContent=lines.join('\n');
     }
@@ -101,7 +102,7 @@ import './background-pcm-store.js?v=1';
       }finally{db.close();}
     }
     async connectReader(){
-      const channel=new MessageChannel(),worker=new Worker('./background-pcm-reader.js?v=1',{type:'module'});
+      const channel=new MessageChannel(),worker=new Worker(this.residentMode?'./background-pcm-resident-reader.js?v=1':'./background-pcm-reader.js?v=1',{type:'module'});
       this.reader=worker;
       let timeout;
       try{
@@ -117,6 +118,12 @@ import './background-pcm-store.js?v=1';
       return channel.port1;
     }
     async sendStreamAssets(node,bank){
+      if(this.residentMode){
+        const port=await this.connectReader();
+        node.port.postMessage({type:'assets-begin',bank,residentPort:port},[bank.buffer,port]);this.bank=null;
+        for(const {kind,url,id,rate,length,chunk} of this.assets)node.port.postMessage({type:'asset',kind,asset:{url,id,rate,length,chunk}});
+        return;
+      }
       const db=await SatellitePCMStore.open();
       let port;this.loading.hidden=false;
       try{
@@ -176,7 +183,7 @@ import './background-pcm-store.js?v=1';
       return bank;
     }
     async setupBackground(){
-      await this.ctx.audioWorklet.addModule('./background-main-processor.js?v=pcm-stream-2');
+      await this.ctx.audioWorklet.addModule('./background-main-processor.js?v=pcm-resident-1');
       const rate=this.ctx.sampleRate;
       const bank=rate===48000&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx);
       const node=new AudioWorkletNode(this.ctx,'satellite-main-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2],processorOptions:{config:CFG,assetCount:this.assets.length,dsp:new URLSearchParams(location.search).get('dsp')==='js'?'js':'auto'}});
