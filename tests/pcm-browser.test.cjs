@@ -2,7 +2,7 @@
 // With Playwright and SATELLITONE_CHROMIUM pointing to a Chromium executable.
 const {test}=require('node:test'),assert=require('node:assert/strict'),http=require('node:http'),fs=require('node:fs'),path=require('node:path');
 const executablePath=process.env.SATELLITONE_CHROMIUM;
-test('Chromium IndexedDB cache, revision replacement and direct worker-to-worklet audio', {skip:!executablePath,timeout:30000},async()=>{
+for(const mode of ['stream','resident'])test('Chromium IndexedDB cache, revision replacement and direct worker-to-worklet audio: '+mode, {skip:!executablePath,timeout:30000},async()=>{
   const {chromium}=require('playwright'),root=path.resolve(__dirname,'..');
   const server=http.createServer((req,res)=>{
     const file=new URL(req.url,'http://localhost').pathname;
@@ -18,7 +18,7 @@ test('Chromium IndexedDB cache, revision replacement and direct worker-to-workle
     browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required','--disable-dev-shm-usage']});
     const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(String(e)));
     await page.goto('http://127.0.0.1:'+server.address().port+'/');
-    const result=await page.evaluate(async()=>{
+    const result=await page.evaluate(async(mode)=>{
       await import('/background-pcm-store.js');await import('/sound-config.js');
       const check=(x,message)=>{if(!x)throw Error(message)};
       const wav=(amplitude)=>{
@@ -45,15 +45,20 @@ test('Chromium IndexedDB cache, revision replacement and direct worker-to-workle
       const config={...SatelliteConfig.normalize(await (await fetch('/config.json')).json()),entryDelayMin:0,entryDelayMax:0};
       const node=new AudioWorkletNode(context,'satellite-background',{numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[2,2],processorOptions:{config,assetCount:1}});
       const gain=context.createGain();gain.gain.value=.001;node.connect(gain).connect(context.destination);
-      const channel=new MessageChannel(),worker=new Worker('/background-pcm-reader.js',{type:'module'});
+      const channel=new MessageChannel(),worker=new Worker(mode==='resident'?'/background-pcm-resident-reader.js':'/background-pcm-reader.js',{type:'module'});
       await new Promise((resolve,reject)=>{worker.onmessage=({data:m})=>m.type==='ready'?resolve():reject(Error(m.message));worker.onerror=reject;worker.postMessage({type:'init',port:channel.port2},[channel.port2]);});
       const reports=[],errors=[],meters=[];
       const ready=new Promise(resolve=>{node.port.onmessage=({data:m})=>{if(m.type==='ready')resolve();else if(m.type==='error')errors.push(m.message);else if(m.type==='telemetry')reports.push(m);else if(m.type==='meters')meters.push(m.meters);};});
       node.onprocessorerror=()=>errors.push('processorerror');
       const bank=new Float32Array(9*36*512*4);
       for(let i=0;i<9*36;i++){bank.fill(1,i*512*4,i*512*4+512);bank.fill(1,i*512*4+1024,i*512*4+1536);}
-      node.port.postMessage({type:'assets-begin',bank,streamPort:channel.port1},[bank.buffer,channel.port1]);
-      node.port.postMessage({type:'asset',kind:'short',asset:{...meta,head}},[head.buffer]);
+      if(mode==='resident'){
+        node.port.postMessage({type:'assets-begin',bank,residentPort:channel.port1},[bank.buffer,channel.port1]);
+        node.port.postMessage({type:'asset',kind:'short',asset:meta});
+      }else{
+        node.port.postMessage({type:'assets-begin',bank,streamPort:channel.port1},[bank.buffer,channel.port1]);
+        node.port.postMessage({type:'asset',kind:'short',asset:{...meta,head}},[head.buffer]);
+      }
       node.port.postMessage({type:'assets-end'});await ready;
       node.port.postMessage({type:'records-begin'});
       node.port.postMessage({type:'records-chunk',records:[{id:'1',orbit:'other',satrec:{}}]});
@@ -71,12 +76,12 @@ test('Chromium IndexedDB cache, revision replacement and direct worker-to-workle
       const stopped=reports.findLast(x=>x.id===2);
       worker.terminate();await context.close();
       return {report,stopped,errors,positiveMeter:meters.flat().some(([id,m])=>id==='1'&&m>0)};
-    });
+    },mode);
     assert.deepEqual(errors,[]);assert.deepEqual(result.errors,[]);
     assert.ok(result.report.events>0&&result.positiveMeter,JSON.stringify(result));
-    assert.ok(result.report.pcm.receivedChunks>0,JSON.stringify(result));
+    assert.ok((mode==='resident'?result.report.pcm.loadedFiles:result.report.pcm.receivedChunks)>0,JSON.stringify(result));
     assert.equal(result.report.pcm.readErrors,0);assert.equal(result.report.pcm.missingSourceFrames,0);
-    assert.equal(result.stopped.pcm.pcmBytes,48000*4);
+    assert.equal(result.stopped.pcm.pcmBytes,mode==='resident'?0:48000*4);
     console.log('Live worklet/worker:',result.report.pcm,'stopped bytes:',result.stopped.pcm.pcmBytes);
   }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}
 });
