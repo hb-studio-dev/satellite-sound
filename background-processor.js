@@ -1,4 +1,5 @@
 import './background-pcm-stream.js?v=2';
+import './background-pcm-resident.js?v=1';
 import './background-dsp.js?v=fast-1';
 import './background-wasm-bytes.js?v=fast-1';
 import './background-wasm-fft.js?v=fast-1';
@@ -61,8 +62,8 @@ class SatelliteBackgroundProcessor extends RendererBase{
     this.orbitBlocks=[];this.predictions=0;this.workerStats=null;this.lastOrbitMs=null;this.renderCount=0;this.renderTotalMs=0;this.renderMaxMs=0;this.overBudget=0;this.lateGaps=0;this.index=0;this.pass=null;this.nextPass=0;this.running=false;this.frames=0;this.positionUpdates=0;this.propagations=0;this.events=0;this.maxGap=0;this.gaps=0;this.lastWall=0;this.lastReport=0;this.lastMeter=0;this.nextControl=0;this.firstSound=null;this.visible=true;this.blockAt=0;this.dryL=new Float32Array(this.blockSize);this.dryR=new Float32Array(this.blockSize);this.wetL=new Float32Array(this.blockSize);this.wetR=new Float32Array(this.blockSize);this.gain=new Float32Array(this.blockSize);this.wets=new Float32Array(this.blockSize);this.alpha=1-Math.exp(-1/(sampleRate*SMOOTH));this.epoch=0;this.remap=null;
     if(this.wasm)for(const key of ['dryL','dryR','wetL','wetR','gain','wets'])this[key]=this.wasm[key];
     this.port.onmessage=({data:m})=>{try{
-      if(m.type==='assets-begin'){if(m.bank?.length!==(R_STEPS+1)*(360/AZ_STEP)*this.n*4)throw Error('HRTF bank size mismatch');this.assets={long:[],short:[]};this.bank=m.bank;if(m.streamPort)this.stream=new SatellitePCMStream.PCMStream(m.streamPort,sampleRate,{pinHeads:m.pinHeads!==false,producer:this.buffered});}
-      else if(m.type==='asset'){if(this.stream)this.stream.add(m.asset);this.assets[m.kind].push(m.asset);}
+      if(m.type==='assets-begin'){if(m.bank?.length!==(R_STEPS+1)*(360/AZ_STEP)*this.n*4)throw Error('HRTF bank size mismatch');this.assets={long:[],short:[]};this.bank=m.bank;if(m.residentPort)this.residentPCM=new SatelliteResidentPCM.ResidentPCM(m.residentPort,sampleRate);if(m.streamPort)this.stream=new SatellitePCMStream.PCMStream(m.streamPort,sampleRate,{pinHeads:m.pinHeads!==false,producer:this.buffered});}
+      else if(m.type==='asset'){if(this.stream)this.stream.add(m.asset);this.residentPCM?.add(m.asset);this.assets[m.kind].push(m.asset);}
       else if(m.type==='assets-end'){this.prepareVoicePool();this.port.postMessage({type:'pcm-status',pcm:this.pcmStats()});this.port.postMessage({type:'ready'});}
       else if(m.type==='records-begin'){this.incoming=[];}
       else if(m.type==='records-chunk'){for(const rec of m.records)this.incoming.push({rec,prev:null,next:null,pointA:sampleStorage(),pointB:sampleStorage(),projected:projectedStorage()});}
@@ -107,10 +108,10 @@ class SatelliteBackgroundProcessor extends RendererBase{
   acquireVoice(p,kind,asset,delay){
     let v=this.voicePool.pop();
     if(!v){v=new Voice(null,null,null,0,this.n,.025,this.wasm?.voiceStorage());this.voiceAllocations++;}
-    return v.reset(p,kind,asset,this.frames,delay);
+    v.reset(p,kind,asset,this.frames,delay);this.residentPCM?.retain(asset,v.next);return v;
   }
   releaseVoice(v){
-    v.sources.length=0;v.asset=null;v.id=null;
+    this.residentPCM?.release(v.asset);v.sources.length=0;v.asset=null;v.id=null;
     // Keep the normal reserve, not an unbounded high-water mark after bursts.
     if(this.voicePool.length<this.voiceCapacity)this.voicePool.push(v);
   }
@@ -128,16 +129,17 @@ class SatelliteBackgroundProcessor extends RendererBase{
   }
   applyRemap(base){
     const voices=Array.from(this.voices.values()),assignments=remapAssignments(voices,this.fallbackStart&&this.stream?Object.fromEntries(Object.entries(this.assets).map(([kind,assets])=>[kind,assets.some(a=>a.resident)?assets.filter(a=>a.resident):assets])):this.assets);
+    if(this.residentPCM)for(const v of voices){const asset=assignments.get(v.id);if(asset&&asset.url!==v.asset.url)this.residentPCM.retain(asset,base);}
     for(const v of voices){
       const asset=assignments.get(v.id);
       if(!asset||asset.url===v.asset.url)continue;
-      v.asset=asset;v.streamGain=1;v.streamLast=0;v.streamStalled=false;v.sources.length=0;v.history.fill(0);v.tailBlocks=0;
+      this.residentPCM?.release(v.asset);v.asset=asset;v.streamGain=1;v.streamLast=0;v.streamStalled=false;v.sources.length=0;v.history.fill(0);v.tailBlocks=0;
       v.next=v.firstPending?Math.max(v.next,base):base; // Reuse the positioned voice and its HRTF, not the previous sources.
     }
     for(const v of this.retiring)this.releaseVoice(v);
     this.retiring.length=0;this.blocked.clear();
   }
-  pcmStats(){return this.stream?.stats()??{mode:'memory',pcmBytes:[...this.assets.long,...this.assets.short].reduce((n,a)=>n+a.pcm.byteLength,0)};}
+  pcmStats(){return this.residentPCM?.stats()??this.stream?.stats()??{mode:'memory',pcmBytes:[...this.assets.long,...this.assets.short].reduce((n,a)=>n+a.pcm.byteLength,0)};}
   report(id){
     this.port.postMessage({type:'telemetry',id,wall:Date.now(),seconds:this.frames/sampleRate,events:this.events,positionUpdates:this.positionUpdates,propagations:this.propagations,predictions:this.predictions,dsp:this.wasm?'wasm':'js',dspAlgorithm:this.fastDSP?(this.wasm?.simd?'real-packed-simd':'real-packed-scalar'):'reference',voiceAllocations:this.voiceAllocations,voicePool:this.voicePool.length,maxGap:this.maxGap,gaps:this.gaps,voices:this.voices.size,meters:Array.from(this.voices,([id,v])=>[id,v.meter]),catalog:this.records.length,passMs:this.lastPassMs||0,
       workerPropagations:this.workerStats?.workerPropagations??0,serverBlocks:this.workerStats?.serverBlocks??0,
@@ -243,13 +245,14 @@ class SatelliteBackgroundProcessor extends RendererBase{
     for(let i=0;i<Math.min(2,changes.length);i++){const v=changes[i];this.setFilter(v,v.az,v.r);}
   }
   renderVoice(v,base){
-    const n=this.n,h=v.history,asset=v.asset.pcm,streamed=Boolean(this.stream),len=streamed?v.asset.length:asset.length,step=v.asset.rate/sampleRate;
+    const n=this.n,h=v.history,asset=v.asset.pcm,streamed=Boolean(this.stream),len=streamed||this.residentPCM?v.asset.length:asset.length,step=v.asset.rate/sampleRate;
     h.copyWithin(0,this.blockSize);let power=0,nonzero=false;
+    const waiting=this.residentPCM&&!asset;if(waiting&&!v.retired&&v.next<base+this.blockSize)this.residentPCM.delayedStarts++;
     if(streamed&&!v.retired&&v.next<base+this.blockSize&&!v.asset.chunks[0])this.stream.delayedStarts++;
     const fadeFrames=Math.max(1,Math.min(FADE*sampleRate,len/step/4)),direct=step===1;
     // Silent scheduled voices need envelope state and FIR tails, but no PCM
     // synthesis loop. The original per-sample envelope remains exact.
-    if(!v.sources.length&&(v.retired||v.next>=base+this.blockSize)){
+    if(!v.sources.length&&(v.retired||waiting||v.next>=base+this.blockSize)){
       h.fill(0,n-this.blockSize);
       if(this.wasm)this.wasm.mono.fill(0);
       else for(let i=0;i<this.blockSize;i++){
@@ -258,7 +261,7 @@ class SatelliteBackgroundProcessor extends RendererBase{
       }
     }else for(let i=0;i<this.blockSize;i++){
       const f=base+i;
-      if(!v.retired&&f>=v.next&&(!streamed||v.asset.chunks[0])){
+      if(!v.retired&&f>=v.next&&!waiting&&(!streamed||v.asset.chunks[0])){
         v.sources.push(f);v.firstPending=false;this.events++;
         if(this.firstSound===null||f<this.firstSound)this.firstSound=f;
         const d=len/step;v.next=f+Math.max(1,Math.round(v.kind==='long'?d*random(this.cfg.longRepeatMin,this.cfg.longRepeatMax):d+random(this.cfg.shortGapMin,this.cfg.shortGapMax)*sampleRate));
@@ -354,7 +357,7 @@ class SatelliteBackgroundProcessor extends RendererBase{
     this.dryL.fill(0);this.dryR.fill(0);this.wetL.fill(0);this.wetR.fill(0);
     if(!this.running||!this.bank)return false;
     const begin=monotonic();
-    if(this.frames>=this.nextControl){this.control(now);this.stream?.update(this.voices.values(),this.retiring,this.frames);this.nextControl+=Math.round(sampleRate*UPDATE);this.controlMaxMs=Math.max(this.controlMaxMs,monotonic()-begin);}
+    if(this.frames>=this.nextControl){this.control(now);this.stream?.update(this.voices.values(),this.retiring,this.frames);this.residentPCM?.update(this.frames);this.nextControl+=Math.round(sampleRate*UPDATE);this.controlMaxMs=Math.max(this.controlMaxMs,monotonic()-begin);}
     const remap=this.remap;
     if(remap&&base>=remap.change&&!remap.applied){this.applyRemap(base);this.stream?.refresh(this.voices.values(),this.retiring,this.frames);remap.applied=true;}
     if(remap&&base>=remap.end){this.remap=null;this.port.postMessage({type:'remap-done'});}
