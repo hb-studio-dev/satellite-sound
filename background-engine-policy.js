@@ -12,7 +12,7 @@
     if(q.get('buffered')==='1')return 'buffered';
     if(q.get('splitReverb')==='1')return 'realtime';
     if(debug&&(q.has('dsp')||q.has('latencyMs')||q.has('quantum')||q.get('reverb')==='off'))return 'realtime-native';
-    return android?'adaptive':'main';
+    return android?'realtime':'main';
   }
   function desired(hidden,motion){return hidden||!motion?'buffered':'motion';}
   g.SatelliteEnginePolicy={isAndroid,audioMode,desired};

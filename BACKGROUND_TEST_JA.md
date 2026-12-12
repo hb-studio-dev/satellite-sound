@@ -103,7 +103,7 @@ Node.jsでのテストはAudioWorkletの処理を模擬し、実際のカタロ�
 - 分割リバーブは実機検証前の試験オプションです。無指定は元のフルIRのConvolverNode。対応しない端末や初期化失敗時もネイティブに戻ります。IRが短い場合は分割しません。Workerが遅れた場合は該当する後期残響ブロックだけを破棄し、可能な範囲でフェードして直接音を止めません。バックグラウンドのWorker停止による後期残響欠落には注意してください。
 - 分割リバーブのログは `reverb.processing`（`split` / `native`）、`reverb.late` の `misses`（未着ブロック）、`dropped`（入力転送枯渇）、`stale`（期限切れ）、`maxWorkerMs`（Worker側の最大処理時間）を確認します。Telescope Modeと同時に有効にできます。`buffered=1` では元々Workerで全リバーブを行うため分割オプションは無視します。
 
-### Androidの自動エンジン切り替え
+### Androidの自動エンジン切り替え（過去の検証方式・本番では無効）
 
 - Androidの通常URLでは、Sound Mode（コンパス・Telescope無効）は約5秒の先行生成、Compass / Telescope Mode（センサー有効）はリアルタイム実数FFT・左右統合・SIMDと分割リバーブを使用します。
 - 再生中にタブを隠すとCompass/Telescopeを解除し、Sound Modeへ移行します。復帰後もSound Modeを維持します。切替時は同じAudioContextとマスター音量を使用し、先行生成側のPCMが準備されるまで旧エンジンを維持した上で、AudioWorklet内で350msのクロスフェードを行います。音源の割り当て・再生位置はエンジン間で共有しないため、切替で音景が変わる場合があります。
@@ -112,11 +112,11 @@ Node.jsでのテストはAudioWorkletの処理を模擬し、実際のカタロ�
 - `?view=sky&debug=1` の Audio engine 選択で Auto / Main / Buffered / Realtime SIMD + split reverb / Realtime SIMD + native reverb を比較できます。AndroidのAutoからBuffered/Realtimeへの切替はその場で実行し、別のAudioContext設定が必要な切替は再読み込み後にSound Modeを開始します。
 - デバッグコピーでは `requestedEngine`, `activeEngine`, `pendingEngine`, `engineSwitches`, `engineFailure` で自動切替状況を確認できます。WorkerがOSによって完全停止された場合の先読み継続は保証されません。
 
-### Android motion-buffered engine（約256ms）
+### Android motion-buffered engine（約256ms・デバッグ比較用）
 
-AndroidのCompass/Telescopeは短いPCMキュー（48kHzでは1536フレーム×8、最大256ms、開始時192ms）を使用します。WorkerでSIMD HRTFを計算し、dry/wetを転送、再生WorkletではPCMの取り出しと表示状態の時刻付けだけを行います。初期反射／後期残響の分離方式を維持します。PCMに姿勢・方位・軌道時刻・メーターを付け、実際の出力クロック（getOutputTimestamp、未対応時は出力レイテンシ推定）で表示することで、先読み生成時点のメーターが未来の音を表示しないようにします。キュー枯渇時は未来の姿勢へ進めません。出力機器のレイテンシは別途発生します。
+比較用のmotionエンジンは短いPCMキュー（48kHzでは1536フレーム×8、最大256ms、開始時192ms）を使用します。WorkerでSIMD HRTFを計算し、dry/wetを転送、再生WorkletではPCMの取り出しと表示状態の時刻付けだけを行います。初期反射／後期残響の分離方式を維持します。PCMに姿勢・方位・軌道時刻・メーターを付け、実際の出力クロック（getOutputTimestamp、未対応時は出力レイテンシ推定）で表示することで、先読み生成時点のメーターが未来の音を表示しないようにします。キュー枯渇時は未来の姿勢へ進めません。出力機器のレイテンシは別途発生します。
 
-- Auto: `?view=sky&debug=1`（Android Sound Modeは従来の長い先読み、Compass/Telescopeはmotion）。
+- Auto: `?view=sky&debug=1`（現在はAndroidの全モードでRealtime SIMD + split reverb、1664サンプル）。
 - 短い先読み固定: `?view=sky&debug=1&audioEngine=motion`。
 - リアルタイム比較: `?view=sky&debug=1&audioEngine=realtime`。
 - `buffer.underruns` / `buffer.bufferedSeconds` / `buffer.minimumBufferedSeconds` / `producer.maxChunkMs` / `motionSync.maxStateStalenessMs` を確認。
@@ -154,7 +154,7 @@ SATELLITONE_CHROMIUM=/path/to/chromium node --test tests/pcm-browser.test.cjs
 ```
 最後のテストはPlaywrightとChromiumを用意した環境で実行します。
 
-### PR #17 への統合（Android）
+### PR #17 への統合（Android・過去の自動切替検証）
 Androidの自動モードでは、Sound Mode・バックグラウンドは長い先読み、Compass/Telescopeは256msの短い先読み（再生時刻に合わせた描画）、リアルタイムは緊急フォールバックです。
 全エンジンで同じIndexedDBを利用し、未稼働の先読みエンジンにはPCMを送らず、稼働中にだけチャンクを取得します。
 先読み生成ワーカーは必要なPCMが未到着なら待機し、未読込部分を無音として先行生成しません。新規音源は冒頭が到着してから発音します。
@@ -168,8 +168,8 @@ OSによるAudioContext自体の停止はこの変更だけで防げるとは限
 本体の `?view=sky&debug=1&audioEngine=buffered&radar=off&reverb=off&outputProbe=1` は本体の描画・リバーブを切り、最終出力の診断を追加する比較用です。outputProbeはデバッグ時のみ有効で、実際のWeb Audio出力前のフレーム連続性と呼び出し間隔を測ります。壁時計の間隔はバッチ処理でも長くなるため、ネイティブ音声デバイスのアンダーラン回数とは区別してください。
 
 ### Realtime SIMD: 内部DSPブロックの分散処理
-通常の `?view=sky&debug=1&audioEngine=realtime` は従来の挙動です。
+実機で音切れが解消した1664サンプル方式をAndroidの本番既定値に採用します。通常URL・デバッグAutoのSound / Compass / Telescope・バックグラウンドで同じリアルタイムエンジンを使用します。バックグラウンド移行時にはセンサーを解除してSound Modeに戻りますが、エンジンを切り替えず再生を続けます。非Androidの通常音声経路はPR #18のmain方式を維持します。
 比較用 `&realtimeBlock=640` または `&realtimeBlock=1664` はブラウザのrender quantumとは独立して内部DSPブロックを大きくします。FFTはそれぞれ1024/2048点（48kHz）、KU100の384サンプルのIRは維持します。
-内部ブロック1個分の追加遅延（13.3/34.7ms）で、音声スレッド内の各コールバックに衛星ごとのFFTを分散し、完全なミックスだけを再生します。Workerによる数秒の先読み方式ではありません。通常の本番・自動モードの設定値は変更していません。
+内部ブロック1個分の追加遅延（13.3/34.7ms）で、音声スレッド内の各コールバックに衛星ごとのFFTを分散し、完全なミックスだけを再生します。Workerによる数秒の先読み方式ではありません。Androidは1664を既定とし、デバッグで `&realtimeBlock=128` を指定すると128サンプル方式との比較ができます。明示的なBuffered/Motionの検証URLも引き続き利用できます。
 ログの `staggeredDSP`、`internalLatencyMs`、`maxVoicesPerSlice`、`staggeredBlocks`、`staggeredSlices` と `renderMeanMs`、`renderMaxMs`、`overBudget` を比較します。
 同一内部ブロックの従来レンダラーと1ブロック遅延後の4ch（dry/wet stereo）をビット一致で検証しています。動的HRTFの更新粒度は内部ブロックに従うため128方式との時間変化の完全な一致までは保証しません。実機の聴感、位置更新やOSの音声デッドラインは別途検証が必要です。

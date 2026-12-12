@@ -15,10 +15,11 @@ import './background-pcm-store.js?v=1';
     return {latencyHint:Number.isFinite(ms)&&ms>=20&&ms<=1500?ms/1000:.5,
       renderSizeHint:BLOCK_CHOICES.includes(quantum)?quantum:1664};
   }
-  // Independent internal block, strictly opt-in while Android is tested.
-  function realtimeDSPBlock(){
+  // Android defaults to the device-tested independent block. Debug overrides
+  // still allow comparison with the native quantum or another block size.
+  function realtimeDSPBlock(androidRealtime=false){
     const q=new URLSearchParams(location.search),b=Number(q.get('realtimeBlock'));
-    return q.get('debug')==='1'&&[512,640,1536,1664].includes(b)?b:0;
+    return q.get('debug')==='1'&&[128,512,640,1536,1664].includes(b)?b:androidRealtime?1664:0;
   }
   function nativePlaybackStats(ctx){
     try{
@@ -51,6 +52,9 @@ import './background-pcm-store.js?v=1';
       this.debug=query.get('debug')==='1';this.streamEnabled=!(this.debug&&query.get('pcm')==='memory');this.cacheStats=null;this.bypassReverb=this.debug&&query.get('reverb')==='off';
       this.motionBuffer=options.audioMode==='motion';this.buffered=this.motionBuffer||options.audioMode==='buffered'||query.get('buffered')==='1';this.wantSplitReverb=(this.motionBuffer||options.audioMode==='realtime'||query.get('splitReverb')==='1')&&(!this.buffered||this.motionBuffer)&&!this.bypassReverb;const seconds=Number(query.get('bufferSeconds'));
       this.bufferSeconds=Number.isFinite(seconds)&&seconds>=2&&seconds<=15?seconds:5;
+      this.androidRealtime=options.audioMode==='realtime'&&Boolean(window.SatelliteEnginePolicy?.isAndroid(navigator));
+      this.independentBlock=realtimeDSPBlock(this.androidRealtime);
+      this.onRealtimeBackground=this.androidRealtime?options.onBackground:null;
       this.bufferStatus=null;this.producerStatus=null;
       if(this.motionBuffer)this.motionTimeline=new SatelliteMotionSync.MotionTimeline();
       this.playbackBaseline=null;
@@ -126,7 +130,7 @@ import './background-pcm-store.js?v=1';
         // A browser that selects a different quantum rebuilds only the bank,
         // never re-decodes audio or uses an incompatible filter bank.
         const AC=window.AudioContext||window.webkitAudioContext;
-        this.bankBlock=this.buffered?renderingOptions().renderSizeHint:realtimeDSPBlock()||(AC&&'renderQuantumSize' in AC.prototype?renderingOptions().renderSizeHint:128);
+        this.bankBlock=this.buffered?renderingOptions().renderSizeHint:this.independentBlock||(AC&&'renderQuantumSize' in AC.prototype?renderingOptions().renderSizeHint:128);
         this.progress.removeAttribute('value');
         this.bank=await this.buildBank(48000,decoder,message=>{
           this.loading.querySelector('span').textContent=message;
@@ -310,11 +314,11 @@ import './background-pcm-store.js?v=1';
       const buffered=this.buffered,rate=this.ctx.sampleRate;
       await this.ctx.audioWorklet.addModule(buffered?'./background-buffered-player.js?v=4':'./background-processor.js?v=stagger-1');
       const preferred=renderingOptions().renderSizeHint;
-      const independent=!buffered&&realtimeDSPBlock();
+      const independent=!buffered&&this.independentBlock;
       const block=this.motionBuffer?selectBlock(1536,1536,rate):buffered?selectBlock(preferred,preferred,rate):independent||selectBlock(this.ctx.renderQuantumSize,this.renderSizeHint??preferred,rate);
       const bank=rate===48000&&this.bankBlock===block&&this.bank?.byteLength?this.bank:await this.buildBank(rate,this.ctx,undefined,block);
       const dsp=new URLSearchParams(location.search).get('dsp');
-      const processorOptions={config:CFG,assetCount:this.assets.length,blockSize:block,staggered:Boolean(independent),dsp:['js','reference','scalar'].includes(dsp)?dsp:'auto'};
+      const processorOptions={config:CFG,assetCount:this.assets.length,blockSize:block,staggered:Boolean(independent&&block>128),dsp:['js','reference','scalar'].includes(dsp)?dsp:'auto'};
       const chunk=this.motionBuffer?1536:8192,seconds=this.motionBuffer ? .256 : this.bufferSeconds,capacity=Math.max(2,Math.floor(this.motionBuffer?seconds*rate/chunk+.00001:Math.ceil(seconds*rate/chunk))),prefill=this.motionBuffer?Math.max(chunk,Math.floor(capacity*.8)*chunk):Math.ceil(this.bufferSeconds*.8*rate/chunk)*chunk;
       const node=new AudioWorkletNode(this.ctx,buffered?'satellite-buffered-player':'satellite-background',{
         numberOfInputs:0,numberOfOutputs:buffered&&!this.motionBuffer?1:2,outputChannelCount:buffered&&!this.motionBuffer?[2]:[2,2],
@@ -505,6 +509,8 @@ import './background-pcm-store.js?v=1';
       if(!this.active||!this.worklet)return;
       if(document.hidden){
         this.hiddenStart={hide:Date.now(),before:this.lastTelemetry,beforeBuffer:this.bufferStatus};
+        // Stop sensors in the background but retain the same realtime engine.
+        if(this.onRealtimeBackground){this.onRealtimeBackground();this.sync(true);}
         this.sendControl({type:'visibility',visible:false});
       }else{
         this.sendControl({type:'visibility',visible:true});this.sync(true);

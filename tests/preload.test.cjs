@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 
-function mock(search=''){
+function mock(search='',{audioMode,android=false,onBackground}={}){
   const fetched=[],decoded=[],messages=[],workletOptions=[];
   let realtime=0,modules=0;
   const status={},label={},progress={removeAttribute(){}},loading={querySelector:()=>label};
@@ -18,7 +18,7 @@ function mock(search=''){
     constructor(options){Object.assign(this,options);this.ready=false;this.busy=false;this.preloadPromise=this.preload();}
     report(message){this.status.textContent=message;}
   }
-  const window={SatelliteSound:Base,SatelliteSoundConfig:{irPath:'ir.flac'},
+  const window={SatelliteEnginePolicy:{isAndroid:()=>android},SatelliteSound:Base,SatelliteSoundConfig:{irPath:'ir.flac'},
     SatelliteDSP:{FFT:class{run(){}},AZ_STEP:360,R_STEPS:1,fftSize:()=>4,BLOCK_CHOICES:[1664,1536,640,512,128],selectBlock:(quantum,requested)=>[1664,1536,640,512].find(b=>b<=requested&&quantum%b===0)||128},
     SatelliteOrbits:{key:b=>b.key??'server:'+b.start},SatelliteSoundMath:{makeHrtf:()=>({getChannelData:()=>new Float32Array([1])})},
     OfflineAudioContext:Offline,AudioContext:class{constructor(){realtime++;}}};
@@ -32,17 +32,18 @@ function mock(search=''){
     }
     connect(){} disconnect(){}
   }
-  const scope={window,URLSearchParams,location:{search},document:{addEventListener(){}},
+  const document={hidden:false,addEventListener(){}};
+  const scope={window,navigator:{},URLSearchParams,location:{search},document,
     AudioWorkletNode:Worklet,Float32Array,setTimeout,clearTimeout,console,
     fetch:async url=>{
       fetched.push(url);
       return {ok:true,json:async()=>url.includes('manifest')?{long:['long.flac'],short:['short.flac']}:{},
         arrayBuffer:async()=>url};
     }};
-  vm.runInNewContext(fs.readFileSync(__dirname+'/../background-sound.js','utf8').replace(/^import .*;$/gm,'').replace("this.streamEnabled=!(this.debug&&query.get('pcm')==='memory')","this.streamEnabled=false"),scope);
-  const sound=new window.SatelliteBackgroundSound({button,loading,progress,status});
+  vm.runInNewContext(fs.readFileSync(__dirname+'/../background-sound.js','utf8').replace(/^import .*;$/gm,'').replace("this.streamEnabled=!(this.debug&&query.get('pcm')==='memory')","this.streamEnabled=false").replace('if(!this.debug)return;','return;'),scope);
+  const sound=new window.SatelliteBackgroundSound({button,loading,progress,status,audioMode,onBackground});
   const attachContext=(renderQuantumSize)=>{sound.ctx={sampleRate:48000,renderQuantumSize,audioWorklet:{async addModule(){modules++;}}};};
-  return {sound,button,loading,fetched,decoded,messages,workletOptions,attachContext,counts:()=>({realtime,modules})};
+  return {sound,button,loading,fetched,decoded,messages,workletOptions,attachContext,document,counts:()=>({realtime,modules})};
 }
 
 test('all audio samples and HRTF bank are prepared before a playback gesture',async()=>{
@@ -162,10 +163,45 @@ test('debug reverb bypass preserves the wet output without a duplicate connectio
   e.bypassReverb=true;e.resetReverb();e.resetReverb();assert.equal(connects,1);assert.equal(e.normalCalls,1);
 });
 
-test('experimental independent DSP block is debug-only and independent from render quantum hint',()=>{
+test('independent DSP block defaults to 1664 for Android realtime and accepts debug overrides',()=>{
   const source=fs.readFileSync(__dirname+'/../background-sound.js','utf8');
-  const code=source.slice(source.indexOf('function realtimeDSPBlock()'),source.indexOf('  function nativePlaybackStats('));
+  const code=source.slice(source.indexOf('function realtimeDSPBlock('),source.indexOf('  function nativePlaybackStats('));
   for(const [search,expected] of [['?debug=1&realtimeBlock=640',640],['?debug=1&realtimeBlock=1664',1664],['?debug=1&realtimeBlock=1664&quantum=128',1664],['?realtimeBlock=640',0],['?debug=1&realtimeBlock=123',0]]){
     assert.equal(vm.runInNewContext(code+';realtimeDSPBlock()', {URLSearchParams,location:{search}}),expected);
   }
+});
+
+test('Android production realtime initializes 1664 DSP even with native quantum 128, and uses split reverb',async()=>{
+  const {sound,workletOptions,attachContext}=mock('',{audioMode:'realtime',android:true});
+  await sound.preloadPromise;
+  assert.equal(sound.bankBlock,1664);
+  assert.equal(sound.wantSplitReverb,true);
+  assert.equal(sound.buffered,false);
+  attachContext(128);sound.mix={};sound.send={};
+  await sound.setupBackground();
+  assert.equal(workletOptions[0].blockSize,1664);
+  assert.equal(workletOptions[0].staggered,true);
+  assert.equal(workletOptions[0].dsp,'auto');
+});
+test('Android realtime defaults to 1664, explicit debug 128 remains available',()=>{
+  for(const [search,expected] of [['',1664],['?debug=1&realtimeBlock=128',128],['?debug=1&realtimeBlock=640',640],['?realtimeBlock=640',1664]]){
+    const {sound}=mock(search,{audioMode:'realtime',android:true});
+    assert.equal(sound.independentBlock,expected);
+  }
+});
+
+test('Android realtime hides sensors without switching audio engines or restarting playback',async()=>{
+  let heading=90,pose={right:[1,0,0],up:[0,1,0],forward:[0,0,-1]},stops=0;
+  const {sound,messages,document}=mock('',{audioMode:'realtime',android:true,onBackground:()=>{stops++;heading=0;pose=null;}});
+  await sound.preloadPromise;
+  sound.active=true;sound.worklet={port:{postMessage:m=>messages.push(m)}};
+  sound.getRecords=()=>[];sound.getObserver=()=>null;sound.heading=()=>heading;sound.pose=()=>pose;sound.displayFov=()=>40;
+  sound.sync(true);document.hidden=true;sound.visibility();
+  assert.equal(stops,1);
+  assert.equal(sound.active,true);
+  assert.equal(sound.buffered,false);
+  assert.equal(messages.at(-2).type,'control');
+  assert.equal(messages.at(-2).pose,null);
+  assert.equal(messages.at(-2).heading,0);
+  assert.deepEqual(messages.map(m=>m.type),['control','control','visibility']);
 });

@@ -3,9 +3,9 @@ require('../background-engine-policy.js');
 const {audioMode,desired}=SatelliteEnginePolicy;
 const android={userAgent:'Mozilla/5.0 (Linux; Android 14; A303OP; wv) Chrome/158.0 Line/26 IAB'};
 const ios={userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X)'};
-test('Android WebView/Chrome and userAgentData use adaptive audio; all other platforms keep main',()=>{
-  assert.equal(audioMode(android,''),'adaptive');
-  assert.equal(audioMode({userAgentData:{platform:'Android'},userAgent:''},''),'adaptive');
+test('Android WebView/Chrome and userAgentData use realtime audio; all other platforms keep main',()=>{
+  assert.equal(audioMode(android,''),'realtime');
+  assert.equal(audioMode({userAgentData:{platform:'Android'},userAgent:''},''),'realtime');
   for(const n of [ios,{userAgent:'Macintosh Chrome'},{userAgent:'Windows NT Chrome'},{userAgent:'Linux Chrome'}])assert.equal(audioMode(n,''),'main');
   for(const n of [android,ios]){
     for(const mode of ['buffered','motion','realtime','realtime-native','main'])assert.equal(audioMode(n,'?debug=1&audioEngine='+mode),mode);
@@ -13,8 +13,10 @@ test('Android WebView/Chrome and userAgentData use adaptive audio; all other pla
     assert.equal(audioMode(n,'?debug=1&splitReverb=1'),'realtime');
     assert.equal(audioMode(n,'?engine=legacy'),'legacy');
   }
-  assert.equal(audioMode(android,'?audioEngine=main'),'adaptive');
+  assert.equal(audioMode(android,'?audioEngine=main'),'realtime');
   assert.equal(audioMode(ios,'?audioEngine=buffered'),'main');
+  assert.equal(audioMode(android,'?debug=1&audioEngine=auto'),'realtime');
+  assert.equal(audioMode(ios,'?debug=1&audioEngine=auto'),'main');
 });
 test('Android mode decision prioritizes hidden Sound Mode over orientation',()=>{
   assert.equal(desired(false,false),'buffered');assert.equal(desired(false,true),'motion');
