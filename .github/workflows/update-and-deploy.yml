@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - index.html
+      - favicon.png
       - sound.js
       - config.json
       - sound-config.js
@@ -101,6 +102,7 @@ jobs:
           mkdir -p _site
           cp index.html config.json sound-config.js sound.js compass.js background-*.js _site/
           if [ -f permission-help.js ]; then cp permission-help.js _site/; fi
+          if [ -f favicon.png ]; then cp favicon.png _site/; fi
           cp -r vendor _site/
           cp -r audio _site/
           python3 generate_audio_manifest.py _site/audio
