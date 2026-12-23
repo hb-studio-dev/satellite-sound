@@ -2,6 +2,7 @@
 """Run from CLI/cron only. Publish a validated shared CSV atomically."""
 import argparse
 import csv
+from datetime import datetime, timezone
 import errno
 import fcntl
 import gzip
@@ -18,6 +19,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT
@@ -25,6 +27,9 @@ TARGET = PUBLIC / 'satellites.csv'
 STATE = ROOT / '.satellite-update.json'
 LOCK = ROOT / '.satellite-update.lock'
 URL = 'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=csv'
+DIRECTORY_URL = 'https://celestrak.org/NORAD/elements/jsonDir.php'
+DIRECTORY_MAX_BYTES = 64 * 1024
+ERROR_BODY_LIMIT = 4096
 MIN_INTERVAL = 7200
 MAX_BYTES = 32 * 1024 * 1024
 REQUIRED = set('OBJECT_NAME EPOCH NORAD_CAT_ID MEAN_MOTION ECCENTRICITY INCLINATION RA_OF_ASC_NODE ARG_OF_PERICENTER MEAN_ANOMALY BSTAR MEAN_MOTION_DOT MEAN_MOTION_DDOT'.split())
@@ -72,18 +77,60 @@ def validate(data):
         raise ValueError('Empty CSV')
     return count
 
-def fetch():
-    req = urllib.request.Request(URL, headers={'User-Agent':'SatelliteRadar/1.0 (shared orbital cache)', 'Accept-Encoding':'gzip', 'Accept':'text/csv'})
+def fetch_url(url, accept, max_bytes):
+    req = urllib.request.Request(url, headers={
+        'User-Agent': 'SatelliteRadar/1.0 (shared orbital cache)',
+        'Accept-Encoding': 'gzip',
+        'Accept': accept,
+    })
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=45) as response:
         if response.status != 200:
             raise RuntimeError('HTTP '+str(response.status))
-        data = response.read(MAX_BYTES+1)
-        if len(data)>MAX_BYTES:
+        data = response.read(max_bytes+1)
+        if len(data) > max_bytes:
             raise ValueError('Response too large')
         if response.headers.get('Content-Encoding','').lower() == 'gzip':
             with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
-                data = f.read(MAX_BYTES+1)
+                data = f.read(max_bytes+1)
+        if len(data) > max_bytes:
+            raise ValueError('Decompressed response too large')
         return data
+
+
+def fetch_source_mtime():
+    """Read CelesTrak's GP directory; do not download unchanged catalogues."""
+    entries = json.loads(fetch_url(DIRECTORY_URL, 'application/json', DIRECTORY_MAX_BYTES))
+    if not isinstance(entries, list):
+        raise ValueError('Unexpected GP directory format')
+    matches = [entry for entry in entries if isinstance(entry, dict)
+               and entry.get('FILE_NAME') == 'gp-data.csv']
+    if len(matches) != 1 or not isinstance(matches[0].get('FILE_MTIME'), str):
+        raise ValueError('Missing or ambiguous GP directory timestamp')
+    return datetime.strptime(matches[0]['FILE_MTIME'], '%Y-%m-%d %H:%M:%S UTC').replace(
+        tzinfo=timezone.utc).timestamp()
+
+
+def fetch():
+    return fetch_url(URL, 'text/csv', MAX_BYTES)
+
+
+def describe_http_error(error):
+    """Keep the bounded, single-line upstream diagnostic; never retry the request."""
+    try:
+        body = error.read(ERROR_BODY_LIMIT)
+        if error.headers and error.headers.get('Content-Encoding', '').lower() == 'gzip':
+            body = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(body, ERROR_BODY_LIMIT)
+        detail = ' '.join(body.decode('utf-8', errors='replace').split())
+        return ''.join(c for c in detail if c.isprintable())[:ERROR_BODY_LIMIT]
+    except Exception:
+        # Failure to read an error body must not change the manual-review policy.
+        return ''
+    finally:
+        try:
+            error.close()
+        except Exception:
+            pass
+
 
 # Only positively identified transport failures are eligible for automatic retry.
 # CelesTrak requests a human investigation after ANY non-200 HTTP response,
@@ -140,12 +187,17 @@ def main():
             save_state(state)
             print('Previous timeout is eligible for a scheduled retry.')
         if state.get('paused') and not args.resume:
-            print('Updates paused after error; investigate, then use --resume. '+str(state.get('error','')),file=sys.stderr)
+            print('Updates paused after error; investigate, then use --resume. '
+                  +str(state.get('error','')),file=sys.stderr)
+            if state.get('error_detail'):
+                print('Last CelesTrak response: '+state['error_detail'], file=sys.stderr)
             return 1
         if args.resume:
             state['paused']=False
             state.pop('error',None)
             state.pop('error_kind',None)
+            state.pop('error_detail',None)
+            state.pop('error_stage',None)
             save_state(state)
         now=time.time()
         last=float(state.get('last_attempt', TARGET.stat().st_mtime if TARGET.exists() else 0))
@@ -153,35 +205,54 @@ def main():
             print('Shared file retained. Next upstream request is not due.')
             return 0
         # Persist before attempting, so an interrupted job cannot retry immediately.
-        save_state({'last_attempt':now,'paused':True,'error':'Previous update interrupted or still running'})
+        # Preserve the last successful source version through interruption, failure,
+        # and manual resume. The timestamp is from CelesTrak, not the checkout mtime.
+        history = {k: state[k] for k in ('source_mtime', 'last_success') if k in state}
+        save_state(dict(history, last_attempt=now, paused=True,
+                        error='Previous update interrupted or still running'))
         # On Actions, preserve the attempt before any upstream HTTP request.
         if os.environ.get('PERSIST_UPDATE_STATE') == '1':
             subprocess.run(['git','add','--',STATE.name],cwd=ROOT,check=True)
             subprocess.run(['git','commit','-m','Record orbital data update attempt'],cwd=ROOT,check=True)
             subprocess.run(['git','push','origin','HEAD:main'],cwd=ROOT,check=True)
         fetch_completed = False
+        stage = 'GP directory'
         try:
+            source_mtime = fetch_source_mtime()
+            if source_mtime <= history.get('source_mtime', 0):
+                if not TARGET.exists():
+                    raise ValueError('Prior CSV missing; restore it before requesting the same data again')
+                save_state(dict(history, last_attempt=max(now, time.time()), paused=False))
+                print('CelesTrak GP data has not changed. Existing CSV retained; no CSV request.')
+                return 0
+            stage = 'active GP CSV'
             data=fetch()
             fetch_completed = True
+            stage = 'CSV validation/publication'
             count=validate(data)
             atomic_write(TARGET,data)
-            save_state({'last_attempt': max(now, time.time()), 'paused': False})
+            finished = max(now, time.time())
+            save_state(dict(history, last_attempt=finished, paused=False,
+                            source_mtime=source_mtime, last_success=finished))
             print(f'Published {count} satellites to {TARGET}')
             return 0
         except Exception as e:
             transient = not fetch_completed and is_transient_network_error(e)
-            save_state({
-                'last_attempt': max(now, time.time()),
-                'paused': not transient,
-                'error': str(e),
-                'error_kind': 'transient_network' if transient else 'manual_review',
-            })
+            detail = describe_http_error(e) if isinstance(e, urllib.error.HTTPError) else ''
+            failure = dict(history, last_attempt=max(now, time.time()),
+                           paused=not transient, error=str(e), error_stage=stage,
+                           error_kind='transient_network' if transient else 'manual_review')
+            if detail:
+                failure['error_detail'] = detail
+            save_state(failure)
+            if detail:
+                print(f'CelesTrak response ({stage}): {detail}', file=sys.stderr)
             if transient:
-                print(f'Temporary network failure: {e}. Existing CSV retained. '
+                print(f'Temporary network failure ({stage}): {e}. Existing CSV retained. '
                       'Retry at the next eligible scheduled run (minimum two hours).',
                       file=sys.stderr)
             else:
-                print(f'Update stopped: {e}. Existing CSV unchanged if download/validation failed. '
+                print(f'Update stopped ({stage}): {e}. Existing CSV unchanged if download/validation failed. '
                       'Investigate before --resume.', file=sys.stderr)
             return 1
 
