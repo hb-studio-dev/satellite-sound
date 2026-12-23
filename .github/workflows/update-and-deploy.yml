@@ -49,6 +49,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: main
+      - name: Test orbital data updater (offline)
+        run: python3 -m unittest -v test_update_satellites
       - name: Configure git
         run: |
           git config user.name 'github-actions[bot]'

@@ -1,6 +1,8 @@
 """Offline regression tests: no actual CelesTrak requests."""
 import errno
 import http.client
+import gzip
+import io
 import json
 import os
 from pathlib import Path
@@ -32,6 +34,9 @@ class OrbitalUpdateTests(unittest.TestCase):
         ):
             p.start()
             self.addCleanup(p.stop)
+        directory = patch.object(updater, 'fetch_source_mtime', side_effect=lambda: self.now)
+        self.directory = directory.start()
+        self.addCleanup(directory.stop)
 
     def write_state(self, **state):
         self.state.write_text(json.dumps(state))
@@ -147,6 +152,108 @@ class OrbitalUpdateTests(unittest.TestCase):
             self.now += 1
             self.assertEqual(self.run_update(), 0)
             fetch.assert_called_once()
+
+    def test_directory_timestamp_prevents_repeated_csv_download(self):
+        version = self.now - 3600
+        self.directory.side_effect = None
+        self.directory.return_value = version
+        with patch.object(updater, 'fetch', return_value=self.valid_csv()) as fetch:
+            self.assertEqual(self.run_update(), 0)
+            self.assertEqual(self.read_state()['source_mtime'], version)
+            self.assertEqual(self.read_state()['last_success'], self.now)
+            self.now += 14400
+            self.assertEqual(self.run_update(), 0)
+            fetch.assert_called_once()
+            self.assertEqual(self.read_state()['source_mtime'], version)
+            self.assertEqual(self.read_state()['last_success'], self.now - 14400)
+            self.assertEqual(self.read_state()['last_attempt'], self.now)
+            self.now += 14400
+            self.directory.return_value = self.now - 3600
+            self.assertEqual(self.run_update(), 0)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(self.read_state()['source_mtime'], self.now - 3600)
+
+    def test_directory_request_respects_cooldown_and_pause(self):
+        self.write_state(last_attempt=self.now - 7199, paused=False)
+        self.assertEqual(self.run_update(), 0)
+        self.directory.assert_not_called()
+        self.write_state(last_attempt=self.now - 14400, paused=True,
+                         error='HTTP Error 403: Forbidden', error_kind='manual_review')
+        self.assertEqual(self.run_update(), 1)
+        self.directory.assert_not_called()
+
+    def test_directory_http_error_pauses_without_csv_request(self):
+        body = b'GP data has not updated.\nPlease investigate.'
+        self.directory.side_effect = HTTPError(updater.DIRECTORY_URL, 403, 'Forbidden', {},
+                                               io.BytesIO(body))
+        with patch.object(updater, 'fetch') as fetch:
+            self.assertEqual(self.run_update(), 1)
+            fetch.assert_not_called()
+            self.assertEqual(self.run_update(), 1)
+            self.directory.assert_called_once()
+        state = self.read_state()
+        self.assertTrue(state['paused'])
+        self.assertEqual(state['error_stage'], 'GP directory')
+        self.assertEqual(state['error_detail'], 'GP data has not updated. Please investigate.')
+        self.assertEqual(self.target.read_bytes(), b'previous CSV')
+
+    def test_new_version_is_not_committed_on_failed_csv(self):
+        self.write_state(last_attempt=self.now-7200, paused=False,
+                         source_mtime=50000.0, last_success=60000.0)
+        response = gzip.compress(b'Access denied; data has not changed.')
+        error = HTTPError(updater.URL, 403, 'Forbidden', {'Content-Encoding':'gzip'},
+                          io.BytesIO(response))
+        with patch.object(updater, 'fetch', side_effect=error) as fetch:
+            self.assertEqual(self.run_update(), 1)
+            state = self.read_state()
+            self.assertTrue(state['paused'])
+            self.assertEqual(state['source_mtime'], 50000.0)
+            self.assertEqual(state['last_success'], 60000.0)
+            self.assertEqual(state['error_stage'], 'active GP CSV')
+            self.assertEqual(state['error_detail'], 'Access denied; data has not changed.')
+            self.now += 14400
+            self.assertEqual(self.run_update(), 1)
+            fetch.assert_called_once()
+        self.assertEqual(self.target.read_bytes(), b'previous CSV')
+        with patch.object(updater, 'fetch', return_value=self.valid_csv()) as fetch:
+            self.assertEqual(self.run_update('--resume'), 0)
+            fetch.assert_called_once()
+            self.assertEqual(self.read_state()['source_mtime'], self.now)
+            self.assertFalse(self.read_state()['paused'])
+
+    def test_missing_cache_does_not_request_same_version_again(self):
+        self.write_state(last_attempt=self.now-7200, paused=False, source_mtime=self.now)
+        self.target.unlink()
+        with patch.object(updater, 'fetch') as fetch:
+            self.assertEqual(self.run_update(), 1)
+            fetch.assert_not_called()
+        self.assertTrue(self.read_state()['paused'])
+
+    def test_invalid_directory_pauses_without_download(self):
+        self.directory.side_effect = ValueError('Unexpected GP directory format')
+        with patch.object(updater, 'fetch') as fetch:
+            self.assertEqual(self.run_update(), 1)
+            fetch.assert_not_called()
+        self.assertTrue(self.read_state()['paused'])
+        self.assertEqual(self.target.read_bytes(), b'previous CSV')
+
+
+class DirectoryTests(unittest.TestCase):
+    def test_documented_directory_schema(self):
+        data = b'[{"FILE_NAME":"gp-data.csv","FILE_SIZE":4892515,"FILE_MTIME":"2026-12-21 00:06:05 UTC"}]'
+        with patch.object(updater, 'fetch_url', return_value=data) as fetch:
+            from datetime import datetime, timezone
+            self.assertEqual(updater.fetch_source_mtime(),
+                             datetime(2026, 12, 21, 0, 6, 5, tzinfo=timezone.utc).timestamp())
+            fetch.assert_called_once_with(updater.DIRECTORY_URL, 'application/json',
+                                          updater.DIRECTORY_MAX_BYTES)
+
+    def test_invalid_directory_schema(self):
+        for data in (b'{}', b'[]', b'not JSON', b'[{"FILE_NAME":"gp-data.csv"}]',
+                     b'[{"FILE_NAME":"gp-data.csv","FILE_MTIME":"bad"}]'):
+            with self.subTest(data=data), patch.object(updater, 'fetch_url', return_value=data):
+                with self.assertRaises(ValueError):
+                    updater.fetch_source_mtime()
 
 
 if __name__ == '__main__':
