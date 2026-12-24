@@ -1,1 +1,1 @@
-{"source_mtime": 1798049147.0, "last_success": 1798052747.1156743, "last_attempt": 1798072150.1103513, "paused": true, "error": "Previous update interrupted or still running"}
+{"source_mtime": 1798049147.0, "last_success": 1798052747.1156743, "last_attempt": 1798072196.576591, "paused": false, "error": "<urlopen error timed out>", "error_stage": "GP directory", "error_kind": "transient_network"}
